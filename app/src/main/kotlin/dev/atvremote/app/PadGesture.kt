@@ -1,7 +1,6 @@
 package dev.atvremote.app
 
 import dev.atvremote.protocol.companion.Button
-import dev.atvremote.protocol.companion.TouchAcceleration
 import dev.atvremote.protocol.companion.TouchPhase
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -38,14 +37,15 @@ internal class PadGesture(
     private val key: Button,
     private val startMs: Long,
     settings: PadSettings,
+    pad: PadContact,
     playing: Boolean,
     private val send: (PadAction) -> Unit,
 ) {
     private enum class State { PENDING, HELD, DRAG, DONE }
     private var state = State.PENDING
     private val protect = playing && settings.protectPlayback
-    private val surface = PadSurface(settings.sensitivity, send)
-    private var maxDistance = 0f
+    private val surface = PadSurface(pad, settings.sensitivity, send)
+    private var tapPossible = true
     val pending get() = state == State.PENDING
 
     // tvOS also times the held key. Start it before the normal Android
@@ -57,7 +57,7 @@ internal class PadGesture(
 
     fun hold() {
         // A slow drag can still cross the threshold after the hold deadline.
-        if (!pending || maxDistance > 10f) return
+        if (!pending || !tapPossible) return
         state = State.HELD
         send(PadAction.Down(key))
     }
@@ -70,22 +70,20 @@ internal class PadGesture(
         if (!pending) return
 
         val distance = hypot(x, y)
-        maxDistance = maxOf(maxDistance, distance)
-        val elapsed = (timeMs - startMs).coerceAtLeast(1)
-        val speed = distance / elapsed
-        // Players such as Infuse interpret small horizontal swipes as seeks.
-        val threshold = when {
-            protect && abs(x) >= abs(y) -> if (key == Button.SELECT) 60f else 40f
-            speed >= .5f -> 16f
-            else -> 24f
-        }
-        if (distance < threshold) return
+        if (distance < 10f) return
+        // A blocked seek or a drag that returns to its origin must never
+        // select the focused app, even if it ends before the hold deadline.
+        tapPossible = false
+        val guarded = protect && abs(x) > abs(y) * 1.25f
+        val threshold = if (key == Button.SELECT) 40f else 32f
+        if (guarded && distance < threshold) return
+
         state = State.DRAG
-        // Spend most of the dead zone on classification. Preserve the final
-        // part of the movement and its timing, including a flick ending on UP.
-        val kept = (distance - threshold + 12f) / distance
-        val span = (elapsed * kept).toLong().coerceAtLeast(1)
-        surface.begin(x, y, kept, timeMs - span)
+        // For normal navigation forward the entire stroke. A protected seek
+        // starts just behind the finger to avoid jumping by the guard distance.
+        val skip = if (guarded) (threshold - 12f) / distance else 0f
+        val elapsed = (timeMs - startMs).coerceAtLeast(0L)
+        surface.begin(x * skip, y * skip, startMs + (elapsed * skip).toLong())
         surface.move(x, y, timeMs)
     }
 
@@ -93,7 +91,7 @@ internal class PadGesture(
         val previous = state
         state = State.DONE
         when (previous) {
-            State.PENDING -> if (!cancelled) send(PadAction.Tap(key))
+            State.PENDING -> if (!cancelled && tapPossible) send(PadAction.Tap(key))
             State.HELD -> send(PadAction.Up(key))
             State.DRAG -> surface.end(timeMs, cancelled)
             State.DONE -> Unit
@@ -101,110 +99,69 @@ internal class PadGesture(
     }
 }
 
-/** Integrates physical motion on a finite 1000-unit virtual touch surface. */
+/** Actual contact and pad bounds, in dp, frozen at finger down. */
+internal class PadContact(width: Float, height: Float, x: Float, y: Float) {
+    // One scale for both axes keeps a circle round on a rectangular pad.
+    val scale = 1000f / maxOf(width, height, 1f)
+    val originX = 500f + (x - width / 2) * scale
+    val originY = 500f + (y - height / 2) * scale
+}
+
+/**
+ * One physical drag maps to one virtual contact. Map positions directly so
+ * changing speed, reversing direction or circling cannot accumulate drift.
+ */
 private class PadSurface(
+    private val pad: PadContact,
     private val sensitivity: Float,
     private val send: (PadAction) -> Unit,
 ) {
-    private var x = 500f
-    private var y = 500f
-    private var fingerX = 0f
-    private var fingerY = 0f
-    private var lastMs = 0L
-    private var lastSentMs = 0L
+    private lateinit var last: PadAction.Touch
     private var pending: PadAction.Touch? = null
-    private var gain = 1f
-    private var settleMs = 0L
 
-    fun begin(dx: Float, dy: Float, kept: Float, time: Long) {
-        // Leave space on both sides for corrections and minor diagonal noise.
-        val major = maxOf(abs(dx), abs(dy))
-        x -= 400f * dx / major
-        y -= 400f * dy / major
-        fingerX = dx * (1f - kept)
-        fingerY = dy * (1f - kept)
-        lastMs = time
-        emit(TouchPhase.PRESS, time)
+    private fun coordinate(origin: Float, delta: Float): Int {
+        val travel = delta * pad.scale
+        val room = if (travel > 0) 1000f - origin else origin
+        if (room <= 0f || travel == 0f) return origin.roundToInt().coerceIn(0, 1000)
+        // At 100% this is linear. Above 100% taper the gain towards the
+        // boundary, leaving space for corrections even at high sensitivity.
+        val fraction = (abs(travel) / room).coerceAtMost(1f)
+        val gain = sensitivity / (1f + (sensitivity - 1f).coerceAtLeast(0f) * fraction)
+        val distance = min(abs(travel), room) * gain
+        return (origin + if (travel > 0) distance else -distance).roundToInt().coerceIn(0, 1000)
     }
 
-    fun move(fx: Float, fy: Float, time: Long) {
-        val dt = (time - lastMs).coerceAtLeast(1)
-        val dx = fx - fingerX
-        val dy = fy - fingerY
-        if (dx == 0f && dy == 0f) return
-        val speed = hypot(dx, dy) * 1000f / (300f * dt)
-        val target = TouchAcceleration.gain(speed)
-        gain += (target - gain) * (dt / (dt + 16f))
-        val scale = sensitivity * gain * (1000f / 300f)
-        val start = lastMs
-        lastMs = time
-        fingerX = fx
-        fingerY = fy
+    private fun sample(x: Float, y: Float, phase: TouchPhase, time: Long) = PadAction.Touch(
+        coordinate(pad.originX, x), coordinate(pad.originY, y), phase, time,
+    )
 
-        // Split at each edge. Finish the current stroke and re-place the
-        // finger at the opposite edge, preserving the unconsumed distance.
-        var leftX = dx * scale
-        var leftY = dy * scale
-        var remaining = 1f
-        repeat(16) {
-            val tx = fraction(x, leftX)
-            val ty = fraction(y, leftY)
-            val part = min(tx, ty).coerceIn(0f, 1f)
-            x = (x + leftX * part).coerceIn(0f, 1000f)
-            y = (y + leftY * part).coerceIn(0f, 1000f)
-            if (part >= 1f) {
-                // Coalesce high refresh rate samples, retaining the last one.
-                pending = sample(TouchPhase.HOLD, time)
-                if (time - lastSentMs >= 10) flush()
-                return
-            }
-            remaining *= 1f - part
-            val edgeTime = start + (dt * (1f - remaining)).toLong()
-            pending = null
-            emit(TouchPhase.HOLD, edgeTime)
-            // End each synthetic stroke at rest to avoid an unintended
-            // fling halfway through a long drag.
-            settle(edgeTime)
-            emit(TouchPhase.RELEASE, edgeTime)
-            if (tx <= ty) x = if (leftX > 0) 0f else 1000f
-            if (ty <= tx) y = if (leftY > 0) 0f else 1000f
-            emit(TouchPhase.PRESS, edgeTime)
-            leftX *= 1f - part
-            leftY *= 1f - part
+    fun begin(x: Float, y: Float, time: Long) = emit(sample(x, y, TouchPhase.PRESS, time))
+
+    fun move(x: Float, y: Float, time: Long) {
+        val next = sample(x, y, TouchPhase.HOLD, time)
+        val point = pending ?: last
+        if (point.x == next.x && point.y == next.y) return
+
+        // Coalesce high-rate samples only on a continuing path. A sharp
+        // corner or reversal needs its turning point, even within one frame.
+        if (pending != null) {
+            val dot = (point.x - last.x) * (next.x - point.x) + (point.y - last.y) * (next.y - point.y)
+            if (dot <= 0) emit(point)
         }
-    }
-
-    private fun fraction(pos: Float, delta: Float) = when {
-        delta > 0 -> (1000f - pos) / delta
-        delta < 0 -> -pos / delta
-        else -> Float.POSITIVE_INFINITY
+        if (time - last.timeMs >= 8) emit(next) else pending = next
     }
 
     fun end(time: Long, cancelled: Boolean) {
-        flush()
-        if (cancelled) settle(time)
-        else if (time - lastSentMs >= 40) emit(TouchPhase.HOLD, time)
-        emit(TouchPhase.RELEASE, time)
-    }
-
-    private fun settle(time: Long) {
-        settleMs += 12
-        emit(TouchPhase.HOLD, time)
-    }
-
-    private fun sample(phase: TouchPhase, time: Long) =
-        PadAction.Touch(x.roundToInt(), y.roundToInt(), phase, time + settleMs)
-
-    private fun emit(phase: TouchPhase, time: Long) {
-        lastSentMs = time
-        send(sample(phase, time))
-    }
-
-    private fun flush() {
-        pending?.let {
-            lastSentMs = it.timeMs - settleMs
-            send(it)
-            pending = null
+        pending?.let { emit(it) }
+        if (cancelled || time - last.timeMs >= 40) {
+            emit(last.copy(phase = TouchPhase.HOLD, timeMs = time))
         }
+        emit(last.copy(phase = TouchPhase.RELEASE, timeMs = time))
+    }
+
+    private fun emit(point: PadAction.Touch) {
+        last = point
+        pending = null
+        send(point)
     }
 }

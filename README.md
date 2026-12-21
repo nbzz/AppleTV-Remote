@@ -17,7 +17,8 @@ Works with modern Apple TVs, where older DMAP-based remote apps no longer do.
 - **Discovery** — finds Apple TVs on your network automatically
 - **Touchpad** — swipe from anywhere, including the rim. Tap the rim for a
   single step or hold it to repeat. Tap the centre to select, or hold for a
-  context menu. The sliders icon in the header opens touchpad settings.
+  context menu. Keep your finger down to turn, reverse or trace circles in one
+  continuous stroke. The sliders icon in the header opens touchpad settings.
   Adjust sensitivity from 50% to 200%. With accidental seek protection on,
   horizontal swipes need more travel when Now Playing reports playback or pause.
 - **Menu, Home, Play/Pause** — the play button reflects real playback state

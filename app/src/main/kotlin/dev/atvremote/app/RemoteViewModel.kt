@@ -909,9 +909,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                         is PadAction.Up -> target.buttonUp(action.key)
                         is PadAction.Touch -> {
                             val sample = route.offset + action.timeMs * 1_000_000
-                            val wait = (sample - System.nanoTime()) / 1_000_000
-                            if (wait > 0) delay(wait)
-                            if (target === remote) target.touch(action.x, action.y, action.phase, sample)
+                            target.touch(action.x, action.y, action.phase, sample)
                         }
                     }
                 } catch (e: Exception) {

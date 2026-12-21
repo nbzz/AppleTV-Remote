@@ -413,8 +413,11 @@ private fun TouchPad(
                         val down = awaitFirstDown()
                         val start = down.position
                         val key = padKey(start.x, start.y, size.width.toFloat(), size.height.toFloat())
+                        val contact = PadContact(
+                            size.width / density, size.height / density, start.x / density, start.y / density,
+                        )
                         val sender = vm.padSender()
-                        val gesture = PadGesture(key, down.uptimeMillis, settings, guard) { action ->
+                        val gesture = PadGesture(key, down.uptimeMillis, settings, contact, guard) { action ->
                             sender(action)
                             if (action is PadAction.Tap || action is PadAction.Down) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
