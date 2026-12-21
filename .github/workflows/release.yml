@@ -54,7 +54,9 @@ jobs:
           "$signer" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/signature.txt"
           # Pin the certificate for this fork so a mistaken secret rotation fails before publication.
           if [[ "$GITHUB_REPOSITORY" == "nbzz/AppleTV-Remote" ]]; then
-            grep -Fxi "Signer #1 certificate SHA-256 digest: 7dabb3feb20fb40a0c5b2ddd9ffb3004d099e4bd445fb39db5bab955721f11b7" "$RUNNER_TEMP/signature.txt"
+            # Different Build Tools versions use different signer prefixes.
+            digest=$(awk '/certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/signature.txt" | sort -u)
+            [[ "$digest" == "7dabb3feb20fb40a0c5b2ddd9ffb3004d099e4bd445fb39db5bab955721f11b7" ]]
           fi
 
       # A manual run is a signing check only. Publishing requires a matching version tag.
