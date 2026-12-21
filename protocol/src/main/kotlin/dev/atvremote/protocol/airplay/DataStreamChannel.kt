@@ -86,6 +86,7 @@ class DataStreamChannel(
         return result
     }
 
+    @Synchronized
     fun sendProtobuf(message: ByteArray) {
         val framed = Protobuf.writeVarint(message.size.toLong()) + message
         val payload = BinaryPlist.write(

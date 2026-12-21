@@ -23,6 +23,15 @@ class PlaybackTest {
         assertFalse(reconnecting.canPrevious || reconnecting.canNext)
     }
 
+    @Test fun pairedPlayerCanTryMrpWhenCompanionOnlyAdvertisesVolume() {
+        val player = UiState(airplayPaired = true, nowPlaying = track,
+            capabilities = MediaCapabilities(volume = true))
+        assertTrue(player.canNext && player.canPrevious)
+        assertFalse(player.copy(offline = true).canNext)
+        assertFalse(player.copy(reconnecting = true).canPrevious)
+        assertFalse(player.copy(airplayPaired = false).canNext)
+    }
+
     @Test fun coverUpdateKeepsAnchorAndPauseFreezesAtCurrentPosition() {
         val playing = UiState().withNowPlaying(track, 1000)
         val art = playing.withNowPlaying(track.copy(artwork = byteArrayOf(1)), 3000)

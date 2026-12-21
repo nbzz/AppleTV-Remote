@@ -145,6 +145,12 @@ object Protobuf {
             out.write(writeVarint(value))
         }
 
+        fun double(number: Int, value: Double) = apply {
+            out.write(writeVarint((number.toLong() shl 3) or 1))
+            val bits = value.toBits()
+            repeat(8) { out.write((bits ushr (it * 8)).toInt()) }
+        }
+
         fun bool(number: Int, value: Boolean) = varint(number, if (value) 1L else 0L)
 
         fun bytes(number: Int, value: ByteArray) = apply {

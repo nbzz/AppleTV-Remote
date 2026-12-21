@@ -57,6 +57,8 @@
     <string name="home">Home</string>
     <string name="volume_down">Volume down</string>
     <string name="volume_up">Volume up</string>
+    <string name="track_rejected">The player could not switch to that item.</string>
+    <string name="track_unconfirmed">No response from the player. Check playback on the TV.</string>
     <string name="previous_track">Previous track</string>
     <string name="next_track">Next track</string>
     <string name="skip_back">Back 10 seconds</string>

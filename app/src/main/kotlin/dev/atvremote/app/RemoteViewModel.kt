@@ -20,6 +20,7 @@ import dev.atvremote.protocol.airplay.Ap2Session
 import dev.atvremote.protocol.airplay.AirPlayAuth
 import dev.atvremote.protocol.airplay.AirPlayConnection
 import dev.atvremote.protocol.mrp.NowPlaying
+import dev.atvremote.protocol.mrp.Track
 import dev.atvremote.protocol.mrp.PlaybackState
 import dev.atvremote.protocol.discovery.AppleTvDevice
 import dev.atvremote.protocol.hap.HapException
@@ -85,9 +86,11 @@ data class UiState(
     val error: String? = null,
     val pairedKeys: Set<String> = emptySet(),
 ) {
-    // Allow a trial when the TV has not sent its capabilities yet.
-    val canPrevious get() = !reconnecting && capabilities?.previousTrack != false
-    val canNext get() = !reconnecting && capabilities?.nextTrack != false
+    // Companion describes only its own controls. A paired MRP player may
+    // accept queue commands independently, even without advertised flags.
+    val hasPlayer get() = airplayPaired && nowPlaying?.isActive == true
+    val canPrevious get() = !offline && !reconnecting && (hasPlayer || capabilities?.previousTrack != false)
+    val canNext get() = !offline && !reconnecting && (hasPlayer || capabilities?.nextTrack != false)
 }
 
 /**
@@ -708,6 +711,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val credentials = store.loadAirPlay(device.credentialKey) ?: return
         val session = Ap2Session(device.address, credentials, owner.scope, deviceName)
         owner.media = session
+        if (BuildConfig.DEBUG) session.onMediaDiagnostic = { android.util.Log.d("AtvMedia", it) }
         _state.update { it.withNowPlaying(null).copy(nowPlayingError = null) }
         session.onNowPlaying = { np ->
             synchronized(this) {
@@ -1031,11 +1035,26 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val HOLD_MS = 1000L
 
     fun skipToPrevious() {
-        if (state.value.canPrevious) command { previousTrack() }
+        if (state.value.canPrevious) navigate(Track.PREVIOUS)
     }
 
     fun skipToNext() {
-        if (state.value.canNext) command { nextTrack() }
+        if (state.value.canNext) navigate(Track.NEXT)
+    }
+
+    private fun navigate(track: Track) = command(retry = false) {
+        val current = state.value
+        val companion = if (track == Track.NEXT) current.capabilities?.nextTrack
+            else current.capabilities?.previousTrack
+        val session = link?.media
+        if (session != null && current.hasPlayer && companion != true) {
+            // A timeout is ambiguous. Never resend a skip to a second channel.
+            val result = session.navigate(track)
+            if (result != true && link?.media === session) {
+                val message = str(if (result == false) R.string.track_rejected else R.string.track_unconfirmed)
+                _state.update { it.copy(error = message) }
+            }
+        } else if (track == Track.NEXT) nextTrack() else previousTrack()
     }
 
     /** Seek relative to the current position; negative rewinds. */

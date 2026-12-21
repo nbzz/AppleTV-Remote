@@ -159,6 +159,7 @@ data class NowPlaying(
     val elapsedTime: Double? = null,
     val artwork: ByteArray? = null,
     val itemId: String? = null,
+    val navigation: Navigation = Navigation(),
     val playbackRate: Double = 1.0,
 ) {
     val isActive: Boolean
@@ -198,9 +199,9 @@ data class NowPlaying(
             album == other.album && appName == other.appName &&
             playbackState == other.playbackState &&
             duration == other.duration && elapsedTime == other.elapsedTime &&
-            itemId == other.itemId && playbackRate == other.playbackRate &&
+            itemId == other.itemId && navigation == other.navigation && playbackRate == other.playbackRate &&
             artwork.contentEquals(other.artwork)
 
     override fun hashCode(): Int =
-        listOf(title, artist, album, appName, playbackState, duration, elapsedTime, itemId, playbackRate).hashCode()
+        listOf(title, artist, album, appName, playbackState, duration, elapsedTime, itemId, navigation, playbackRate).hashCode()
 }
