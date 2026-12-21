@@ -174,6 +174,7 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
                 )
                 val subtitle = when {
                     state.reconnecting -> stringResource(R.string.reconnecting)
+                    state.offline -> stringResource(R.string.offline)
                     state.capabilities?.volume == true && state.volume != null ->
                         stringResource(R.string.volume_percent, (state.volume * 100).toInt())
                     else -> stringResource(R.string.connected)

@@ -54,6 +54,8 @@ class AirPlayConnection(private val host: String, private val port: Int) {
     suspend fun connect(timeoutMs: Int = 5000) = withContext(Dispatchers.IO) {
         val s = Socket()
         s.tcpNoDelay = true
+        // Never let a half-open control session block feedback indefinitely.
+        s.soTimeout = 8000
         s.connect(InetSocketAddress(host, port), timeoutMs)
         socket = s
         localIp = (s.localAddress?.hostAddress) ?: ""

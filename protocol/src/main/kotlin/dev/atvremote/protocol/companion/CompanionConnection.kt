@@ -53,7 +53,7 @@ class CompanionConnection(
     private val port: Int,
     private val scope: CoroutineScope,
 ) {
-    private var socket: Socket? = null
+    @Volatile private var socket: Socket? = null
     private var input: DataInputStream? = null
     private var readerJob: Job? = null
     private var cipher: ChaChaCipher? = null
@@ -71,7 +71,12 @@ class CompanionConnection(
         s.tcpNoDelay = true
         // Lets the OS notice a peer that vanished without a clean shutdown.
         s.keepAlive = true
-        s.connect(InetSocketAddress(host, port), timeoutMs)
+        try {
+            s.connect(InetSocketAddress(host, port), timeoutMs)
+        } catch (e: IOException) {
+            s.close()
+            throw e
+        }
         socket = s
         input = DataInputStream(s.getInputStream().buffered())
         readerJob = scope.launch(Dispatchers.IO) { readLoop() }
@@ -146,7 +151,11 @@ class CompanionConnection(
             }
         } catch (e: Throwable) {
             Log.d { "read loop ended: $e" }
-            if (socket?.isClosed != true) onClosed?.invoke(e) else onClosed?.invoke(null)
+            // EOF does not clear Socket.isConnected. Mark the socket dead
+            // before waking waiters so no new command trusts the stale link.
+            val failed = socket != null
+            close()
+            onClosed?.invoke(if (failed) e else null)
         }
     }
 

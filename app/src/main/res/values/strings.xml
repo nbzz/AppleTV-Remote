@@ -35,6 +35,7 @@
     <string name="cd_apps">Apps</string>
     <string name="cd_power">Control Centre, or hold to wake</string>
     <string name="connected">Connected</string>
+    <string name="offline">Disconnected · press a button to retry</string>
     <string name="reconnecting">Reconnecting…</string>
     <string name="volume_percent">Volume %1$d%%</string>
 

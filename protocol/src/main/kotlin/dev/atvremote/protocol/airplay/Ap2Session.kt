@@ -35,6 +35,11 @@ class Ap2Session(
     private var eventChannel: EventChannel? = null
     private var dataChannel: DataStreamChannel? = null
     private var feedbackJob: Job? = null
+    @Volatile private var lastFeedbackMs = 0L
+
+    /** A sleeping phone can miss feedback without seeing a TCP close. */
+    val feedbackStale: Boolean
+        get() = lastFeedbackMs != 0L && System.currentTimeMillis() - lastFeedbackMs !in 0L..10_000L
 
     private var nowPlaying = NowPlaying()
 
@@ -80,7 +85,10 @@ class Ap2Session(
         val (eventOut, eventIn) = verifier.encryptionKeys(
             AirPlayAuth.EVENTS_SALT, AirPlayAuth.EVENTS_READ_INFO, AirPlayAuth.EVENTS_WRITE_INFO
         )
-        eventChannel = EventChannel(host, eventPort, eventOut, eventIn, scope).also { it.connect() }
+        val events = EventChannel(host, eventPort, eventOut, eventIn, scope)
+        eventChannel = events
+        events.onClosed = { onDisconnect?.invoke(it) }
+        events.connect()
 
         Log.d { "ap2: event channel connected, sending RECORD" }
         conn.exchange("RECORD")
@@ -118,8 +126,8 @@ class Ap2Session(
         val channel = DataStreamChannel(host, dataPort, dataOut, dataIn, scope)
         channel.onProtobuf = ::handleProtobuf
         channel.onClosed = { onDisconnect?.invoke(it) }
-        channel.connect()
         dataChannel = channel
+        channel.connect()
         Log.d { "ap2: data channel connected on $dataPort" }
 
         // MRP handshake. DEVICE_INFO must come first or the device stays mute.
@@ -148,14 +156,17 @@ class Ap2Session(
 
     /** iOS sends feedback every two seconds; without it the session is dropped. */
     private fun startFeedback(conn: AirPlayConnection) {
+        lastFeedbackMs = System.currentTimeMillis()
         feedbackJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(2000)
-                runCatching { conn.post("/feedback") }
-                    .onFailure {
-                        Log.d { "feedback failed: $it" }
-                        return@launch
-                    }
+                try {
+                    conn.post("/feedback")
+                    lastFeedbackMs = System.currentTimeMillis()
+                } catch (e: Exception) {
+                    if (isActive) onDisconnect?.invoke(e)
+                    return@launch
+                }
             }
         }
     }
@@ -252,6 +263,8 @@ class Ap2Session(
     }
 
     fun close() {
+        onDisconnect = null
+        onNowPlaying = null
         feedbackJob?.cancel()
         dataChannel?.close()
         eventChannel?.close()

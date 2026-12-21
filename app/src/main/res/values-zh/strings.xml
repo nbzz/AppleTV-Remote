@@ -30,6 +30,7 @@
     <string name="cd_apps">应用</string>
     <string name="cd_power">控制中心，长按唤醒</string>
     <string name="connected">已连接</string>
+    <string name="offline">连接已断开，按键重试</string>
     <string name="reconnecting">正在重连…</string>
     <string name="volume_percent">音量 %1$d%%</string>
 

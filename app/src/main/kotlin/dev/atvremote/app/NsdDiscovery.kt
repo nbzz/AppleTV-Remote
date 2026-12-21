@@ -8,24 +8,29 @@ import dev.atvremote.protocol.discovery.COMPANION_SERVICE_TYPE
 import dev.atvremote.protocol.discovery.DeviceDiscovery
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.resume
 
 /**
  * Service discovery backed by Android's NsdManager.
  *
- * Discovery and resolution are deliberately separated: on older platform
- * versions overlapping `resolveService` calls fail with ALREADY_ACTIVE, so
- * services are collected first and then resolved one at a time.
+ * Resolve services as they arrive. Older platforms reject simultaneous
+ * resolutions, so list scans and targeted recovery share a single resolver.
  */
 class NsdDiscovery(context: Context) : DeviceDiscovery {
 
     private val nsd = context.applicationContext
         .getSystemService(Context.NSD_SERVICE) as NsdManager
+
+    private val resolver = Mutex()
+
+    suspend fun find(key: String): AppleTvDevice? =
+        search(3500, key) {}.firstOrNull { it.credentialKey == key }
 
     override suspend fun scan(timeoutMs: Long): List<AppleTvDevice> = scan(timeoutMs) {}
 
@@ -33,29 +38,42 @@ class NsdDiscovery(context: Context) : DeviceDiscovery {
      * Reports each device the moment it resolves, so the list fills in while
      * discovery is still running instead of arriving all at once at the end.
      */
-    suspend fun scan(timeoutMs: Long, onResolved: (AppleTvDevice) -> Unit): List<AppleTvDevice> = withContext(Dispatchers.IO) {
-        val found = ConcurrentLinkedQueue<NsdServiceInfo>()
+    suspend fun scan(timeoutMs: Long, onResolved: (AppleTvDevice) -> Unit): List<AppleTvDevice> =
+        search(timeoutMs, null, onResolved)
+
+    private suspend fun search(
+        timeoutMs: Long,
+        target: String?,
+        onResolved: (AppleTvDevice) -> Unit,
+    ): List<AppleTvDevice> = withContext(Dispatchers.IO) {
+        val found = Channel<NsdServiceInfo>(Channel.UNLIMITED)
+        val resolved = linkedMapOf<String, AppleTvDevice>()
 
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) { found.add(serviceInfo) }
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) { found.trySend(serviceInfo) }
             override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
             override fun onDiscoveryStopped(serviceType: String) = Unit
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { found.close() }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
         }
 
         try {
             nsd.discoverServices(COMPANION_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
-            delay(timeoutMs)
+            withTimeoutOrNull(timeoutMs) {
+                for (info in found) {
+                    if (info.serviceName in resolved) continue
+                    val tv = resolver.withLock { withTimeoutOrNull(1500) { resolve(info) } } ?: continue
+                    resolved[info.serviceName] = tv
+                    onResolved(tv)
+                    if (tv.credentialKey == target) break
+                }
+            }
         } finally {
+            found.cancel()
             runCatching { nsd.stopServiceDiscovery(listener) }
         }
-
-        // Resolve sequentially and skip anything that does not answer in time.
-        found.distinctBy { it.serviceName }.mapNotNull { info ->
-            withTimeoutOrNull(3000) { resolve(info) }?.also { onResolved(it) }
-        }
+        resolved.values.toList()
     }
 
     private suspend fun resolve(info: NsdServiceInfo): AppleTvDevice? =

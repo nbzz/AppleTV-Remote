@@ -140,8 +140,8 @@ class AppleTvRemote(
      * Connect, verify credentials, and bring up the sessions tvOS requires
      * before it will accept input.
      */
-    suspend fun connect() {
-        client.connect()
+    suspend fun connect(timeoutMs: Int = 5000) {
+        client.connect(timeoutMs)
         client.authenticate(credentials)
 
         client.onEvent = { name, content ->
@@ -174,6 +174,8 @@ class AppleTvRemote(
     }
 
     private var externalEventHandler: ((String, Map<Any?, Any?>) -> Unit)? = null
+
+    suspend fun probe() = client.probe()
 
     private fun startHeartbeat() {
         heartbeatJob?.cancel()

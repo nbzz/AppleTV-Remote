@@ -47,14 +47,14 @@ class CompanionClient(
 
     val isConnected: Boolean get() = connection.isConnected
 
-    suspend fun connect() {
+    suspend fun connect(timeoutMs: Int = 5000) {
         connection.onFrame = ::handleFrame
         connection.onClosed = { cause ->
             pending.values.forEach { it.completeExceptionally(cause ?: ProtocolException("closed")) }
             pending.clear()
             onDisconnect?.invoke(cause)
         }
-        connection.connect()
+        connection.connect(timeoutMs)
     }
 
     fun close() = connection.close()
@@ -135,9 +135,22 @@ class CompanionClient(
             connection.send(type, Opack.pack(payload))
             return withTimeout(timeoutMs) { deferred.await() }
         } catch (e: TimeoutCancellationException) {
-            pending.remove(key)
             throw ProtocolException("timed out waiting for response to $type")
+        } finally {
+            pending.remove(key, deferred)
         }
+    }
+
+    /** Read-only round trip. Even a TV with no volume route can reply
+     * with an error, which still proves this connection is alive. */
+    suspend fun probe() {
+        val id = xid.getAndIncrement()
+        exchange(
+            FrameType.E_OPACK,
+            mapOf("_i" to "_mcc", "_t" to MSG_REQUEST,
+                "_c" to mapOf("_mcc" to MediaControl.GET_VOLUME.code), "_x" to id),
+            id, timeoutMs = 1200,
+        )
     }
 
     /** Send a request and await its response, correlated by XID. */

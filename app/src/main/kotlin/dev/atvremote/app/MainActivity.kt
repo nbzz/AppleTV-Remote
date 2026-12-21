@@ -2,6 +2,8 @@ package dev.atvremote.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -63,6 +65,35 @@ class MainActivity : ComponentActivity() {
     // activity resumes, whether or not this build will ever ask.
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private val networks by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    override fun onResume() {
+        super.onResume()
+        vm.setForeground(true)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var previous = networks.activeNetwork
+            override fun onAvailable(network: Network) {
+                // If the phone resumed offline, the first network matters too.
+                if (network != previous) vm.networkChanged()
+                previous = network
+            }
+
+            override fun onLost(network: Network) {
+                if (previous == network) previous = null
+            }
+        }
+        runCatching { networks.registerDefaultNetworkCallback(callback) }
+            .onSuccess { networkCallback = callback }
+    }
+
+    override fun onPause() {
+        vm.setForeground(false)
+        networkCallback?.let { runCatching { networks.unregisterNetworkCallback(it) } }
+        networkCallback = null
+        super.onPause()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
