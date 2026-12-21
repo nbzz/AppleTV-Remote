@@ -10,6 +10,7 @@ import android.media.MediaMetadata
 import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Bundle
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,8 +36,7 @@ class NowPlayingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var session: MediaSession
 
-    private val nothingPlaying: String get() = getString(R.string.nothing_playing)
-
+    private var displayed: NowPlayingSnapshot? = null
     private var volumeProvider: VolumeProvider? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -45,31 +45,24 @@ class NowPlayingService : Service() {
         super.onCreate()
         createChannel()
 
-        session = MediaSession(this, "RemoteForAppleTv").apply {
-            setSessionActivity(openApp())
-            setCallback(object : MediaSession.Callback() {
-                // The TV owns playback state, so play and pause are the same
-                // toggle from here; the button drawn is whatever the last
-                // reported state implies.
-                override fun onPlay() = NotificationBridge.send(RemoteCommand.PlayPause)
-                override fun onPause() = NotificationBridge.send(RemoteCommand.PlayPause)
-                override fun onRewind() = NotificationBridge.send(RemoteCommand.Skip(-SKIP))
-                override fun onFastForward() = NotificationBridge.send(RemoteCommand.Skip(SKIP))
-                override fun onSkipToPrevious() = NotificationBridge.send(RemoteCommand.Previous)
-                override fun onSkipToNext() = NotificationBridge.send(RemoteCommand.Next)
-                override fun onSeekTo(pos: Long) =
-                    NotificationBridge.send(RemoteCommand.SeekTo(pos / 1000.0))
-            })
-            isActive = true
-        }
-
+        session = MediaSession(this, "RemoteForAppleTv")
+        session.setSessionActivity(openApp())
         scope.launch {
             NotificationBridge.snapshot.collectLatest { snapshot ->
                 if (snapshot == null) {
-                    // Nothing playing, or the remote disconnected.
+                    session.isActive = false
+                    displayed = null
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 } else {
+                    val previous = displayed
+                    if (snapshot == previous) return@collectLatest
+                    // Volume ticks need no new bitmap or notification.
+                    if (previous != null && previous.copy(volume = snapshot.volume) == snapshot) {
+                        displayed = snapshot
+                        applyVolume(snapshot.volume, snapshot.token)
+                        return@collectLatest
+                    }
                     apply(snapshot)
                     notificationManager().notify(NOTIFICATION_ID, notification(snapshot))
                 }
@@ -78,20 +71,34 @@ class NowPlayingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_PLAY_PAUSE -> NotificationBridge.send(RemoteCommand.PlayPause)
-            ACTION_PREVIOUS -> NotificationBridge.send(RemoteCommand.Previous)
-            ACTION_NEXT -> NotificationBridge.send(RemoteCommand.Next)
-            ACTION_REWIND -> NotificationBridge.send(RemoteCommand.Skip(-SKIP))
-            ACTION_FORWARD -> NotificationBridge.send(RemoteCommand.Skip(SKIP))
-        }
-
-        // Android gives a started service seconds to show its notification,
-        // whether or not a snapshot has arrived yet.
         val snapshot = NotificationBridge.snapshot.value
+        if (snapshot == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         startForeground(NOTIFICATION_ID, notification(snapshot))
-        snapshot?.let(::apply)
+        if (snapshot != displayed) apply(snapshot)
+        intent?.action?.let { dispatchButton(it, snapshot) }
         return START_NOT_STICKY
+    }
+
+    private fun dispatchButton(action: String, snapshot: NowPlayingSnapshot) {
+        val button = snapshot.buttons.firstOrNull { it.actionId(snapshot.token) == action } ?: return
+        NotificationBridge.send(button.command, snapshot.token)
+    }
+
+    private fun callbacks(token: Long) = object : MediaSession.Callback() {
+        private fun send(command: RemoteCommand) = NotificationBridge.send(command, token)
+        override fun onPlay() = send(RemoteCommand.SetPlaying(true))
+        override fun onPause() = send(RemoteCommand.SetPlaying(false))
+        override fun onRewind() = send(MediaButton.REWIND.command)
+        override fun onFastForward() = send(MediaButton.FORWARD.command)
+        override fun onSkipToPrevious() = send(RemoteCommand.Previous)
+        override fun onSkipToNext() = send(RemoteCommand.Next)
+        override fun onSeekTo(pos: Long) = send(RemoteCommand.SeekTo(pos / 1000.0))
+        override fun onCustomAction(action: String, extras: Bundle?) {
+            displayed?.takeIf { it.token == token }?.let { dispatchButton(action, it) }
+        }
     }
 
     override fun onDestroy() {
@@ -103,8 +110,22 @@ class NowPlayingService : Service() {
 
     /** Push the snapshot into the session, which is what the shade reads. */
     private fun apply(snapshot: NowPlayingSnapshot) {
+        val previous = displayed
+        displayed = snapshot
+        if (!snapshot.active) {
+            session.isActive = false
+            session.setPlaybackState(null)
+            session.setMetadata(null)
+            session.setCallback(null)
+            applyVolume(null, snapshot.token)
+            return
+        }
+        if (previous?.token != snapshot.token || !previous.active) {
+            session.setCallback(callbacks(snapshot.token))
+            applyVolume(null, snapshot.token)
+        }
         val metadata = MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, snapshot.title ?: nothingPlaying)
+            .putString(MediaMetadata.METADATA_KEY_TITLE, snapshot.title ?: snapshot.deviceName)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, snapshot.artist ?: snapshot.deviceName)
             .putString(MediaMetadata.METADATA_KEY_ALBUM, snapshot.album)
             .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, snapshot.artwork)
@@ -127,22 +148,20 @@ class NowPlayingService : Service() {
                 PlaybackState.ACTION_FAST_FORWARD
         }
 
-        session.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(actions)
-                .setState(
-                    if (snapshot.playing) PlaybackState.STATE_PLAYING
-                    else PlaybackState.STATE_PAUSED,
-                    snapshot.position?.let { (it * 1000).toLong() }
-                        ?: PlaybackState.PLAYBACK_POSITION_UNKNOWN,
-                    // The shade runs the scrubber forward from here itself, so
-                    // it animates between the updates the Apple TV sends.
-                    snapshot.rate,
-                )
-                .build()
-        )
-
-        applyVolume(snapshot.volume)
+        val playback = PlaybackState.Builder()
+            .setActions(actions)
+            .setState(
+                if (snapshot.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                snapshot.position?.let { (it * 1000).toLong() } ?: PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                snapshot.rate,
+                snapshot.positionAt,
+            )
+        for (button in snapshot.timedButtons) {
+            playback.addCustomAction(button.actionId(snapshot.token), getString(button.label), button.icon)
+        }
+        session.setPlaybackState(playback.build())
+        applyVolume(snapshot.volume, snapshot.token)
+        session.isActive = true
     }
 
     /**
@@ -150,7 +169,7 @@ class NowPlayingService : Service() {
      * a slider in the media controls. When it cannot, the session falls back to
      * local so the phone's own volume keys behave normally.
      */
-    private fun applyVolume(level: Double?) {
+    private fun applyVolume(level: Double?, token: Long) {
         if (level == null) {
             if (volumeProvider != null) {
                 volumeProvider = null
@@ -162,68 +181,53 @@ class NowPlayingService : Service() {
         val steps = (level * VOLUME_STEPS).toInt().coerceIn(0, VOLUME_STEPS)
         val existing = volumeProvider
         if (existing != null) {
-            existing.currentVolume = steps
+            if (existing.currentVolume != steps) existing.currentVolume = steps
             return
         }
 
         val provider = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, VOLUME_STEPS, steps) {
             override fun onSetVolumeTo(volume: Int) {
+                if (volume !in 0..VOLUME_STEPS) return
                 currentVolume = volume
-                NotificationBridge.send(RemoteCommand.SetVolume(volume / VOLUME_STEPS.toDouble()))
+                NotificationBridge.send(RemoteCommand.SetVolume(volume / VOLUME_STEPS.toDouble()), token)
             }
 
             override fun onAdjustVolume(direction: Int) {
-                NotificationBridge.send(RemoteCommand.AdjustVolume(direction))
+                NotificationBridge.send(RemoteCommand.AdjustVolume(direction), token)
             }
         }
         volumeProvider = provider
         session.setPlaybackToRemote(provider)
     }
 
-    private fun notification(snapshot: NowPlayingSnapshot?): Notification {
-        val playing = snapshot?.playing == true
-        // Older Android versions render up to five actions. Keep play in
-        // the middle and prefer track navigation in the three compact slots.
-        val seekButtonsPerSide = if (snapshot?.canSeek == true) 1 else 0
-        val playIndex = seekButtonsPerSide + if (snapshot?.canPrevious == true) 1 else 0
-        val lastIndex = playIndex + seekButtonsPerSide + if (snapshot?.canNext == true) 1 else 0
-        val compact = listOf(0, playIndex, lastIndex).distinct().toIntArray()
+    private fun notification(snapshot: NowPlayingSnapshot): Notification {
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(snapshot?.title ?: nothingPlaying)
-            .setContentText(snapshot?.artist ?: snapshot?.deviceName ?: "")
             .setContentIntent(openApp())
+            .setShowWhen(false)
+            .setOnlyAlertOnce(true)
+        if (!snapshot.active) {
+            // Retain the connection service, but leave the media player slot free.
+            return builder.setContentTitle(snapshot.deviceName)
+                .setContentText(snapshot.status)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .build()
+        }
+        val buttons = snapshot.buttons
+        builder.setContentTitle(snapshot.title)
+            .setContentText(snapshot.artist ?: snapshot.deviceName)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            // Dismissible while paused, pinned while playing, as media
-            // notifications conventionally behave.
-            .setOngoing(playing)
+            .setOngoing(snapshot.playing)
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
-                    .setShowActionsInCompactView(*compact)
+                    .setShowActionsInCompactView(*buttons.compactIndices())
             )
-        if (snapshot?.canPrevious == true) {
-            builder.addAction(action(R.drawable.ic_media_previous, getString(R.string.previous_track), ACTION_PREVIOUS))
+        for (button in buttons) {
+            builder.addAction(action(button.icon, getString(button.label), button.actionId(snapshot.token)))
         }
-        if (snapshot?.canSeek == true) {
-            builder.addAction(action(R.drawable.ic_media_rewind, getString(R.string.skip_back), ACTION_REWIND))
-        }
-        builder.addAction(
-            action(
-                if (playing) R.drawable.ic_media_pause else R.drawable.ic_media_play,
-                if (playing) getString(R.string.pause) else getString(R.string.play),
-                ACTION_PLAY_PAUSE,
-            )
-        )
-        if (snapshot?.canSeek == true) {
-            builder.addAction(action(R.drawable.ic_media_forward, getString(R.string.skip_forward), ACTION_FORWARD))
-        }
-
-        if (snapshot?.canNext == true) {
-            builder.addAction(action(R.drawable.ic_media_next, getString(R.string.next_track), ACTION_NEXT))
-        }
-        snapshot?.deviceName?.let { builder.setSubText(it) }
-        snapshot?.artwork?.let { builder.setLargeIcon(it) }
+        if (snapshot.artist != null) builder.setSubText(snapshot.deviceName)
+        snapshot.artwork?.let { builder.setLargeIcon(it) }
         return builder.build()
     }
 
@@ -268,13 +272,6 @@ class NowPlayingService : Service() {
     companion object {
         private const val CHANNEL_ID = "now_playing_v2"
         private const val NOTIFICATION_ID = 1
-        private const val SKIP = 10.0
         private const val VOLUME_STEPS = 20
-
-        private const val ACTION_PLAY_PAUSE = "dev.atvremote.app.PLAY_PAUSE"
-        private const val ACTION_PREVIOUS = "dev.atvremote.app.PREVIOUS"
-        private const val ACTION_NEXT = "dev.atvremote.app.NEXT"
-        private const val ACTION_REWIND = "dev.atvremote.app.REWIND"
-        private const val ACTION_FORWARD = "dev.atvremote.app.FORWARD"
     }
 }

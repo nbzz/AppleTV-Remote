@@ -93,6 +93,9 @@
     <string name="wake_failed">唤醒 Apple TV 失败</string>
 
     <!-- 通知 -->
+    <string name="notif_connected">已连接，点按打开遥控器</string>
+    <string name="notif_disconnected">连接已断开，点按重新连接</string>
+    <string name="notif_media_unavailable">已连接，暂时无法获取播放信息</string>
     <string name="notif_type">输入</string>
     <string name="notif_type_here">在此输入</string>
     <string name="notif_type_title">在 %1$s 上输入</string>

@@ -98,6 +98,9 @@
     <string name="wake_failed">Couldn\'t wake the Apple TV</string>
 
     <!-- Notifications -->
+    <string name="notif_connected">Connected · Tap to open remote</string>
+    <string name="notif_disconnected">Disconnected · Tap to reconnect</string>
+    <string name="notif_media_unavailable">Connected · Media information unavailable</string>
     <string name="notif_type">Type</string>
     <string name="notif_type_here">Type here</string>
     <string name="notif_type_title">Type on %1$s</string>

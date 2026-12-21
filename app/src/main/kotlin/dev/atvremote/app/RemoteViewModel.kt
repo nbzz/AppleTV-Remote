@@ -74,6 +74,8 @@ data class UiState(
      * having opened the keyboard by hand.
      */
     val textFieldFocused: Boolean = false,
+    val fieldToken: Long = System.nanoTime(),
+    val mediaToken: Long = System.nanoTime(),
     val checkingField: Boolean = false,
     val nowPlaying: NowPlaying? = null,
     val rejectedTracks: Set<Track> = emptySet(),
@@ -105,6 +107,7 @@ data class UiState(
             text == null && panel == RemotePanel.KEYBOARD -> RemotePanel.REMOTE
             else -> panel
         },
+        fieldToken = if ((text != null) != textFieldFocused) System.nanoTime() else fieldToken,
         textFieldFocused = text != null, fieldText = text, checkingField = false,
     )
 
@@ -160,10 +163,15 @@ fun UiState.positionNow(nowMs: Long = SystemClock.elapsedRealtime()): Double? {
  */
 fun UiState.withNowPlaying(playing: NowPlaying?, nowMs: Long = SystemClock.elapsedRealtime()): UiState {
     if (playing == null) {
-        return copy(nowPlaying = null, rejectedTracks = emptySet(), artwork = null, playhead = null, playheadRate = 0.0)
+        return copy(
+            nowPlaying = null, rejectedTracks = emptySet(), artwork = null,
+            mediaToken = System.nanoTime(), playhead = null, playheadRate = 0.0,
+        )
     }
     val updated = copy(
         nowPlaying = playing,
+        mediaToken = if (sameItem(playing) && nowPlaying?.playbackState != PlaybackState.STOPPED)
+            mediaToken else System.nanoTime(),
         rejectedTracks = if (sameItem(playing)) rejectedTracks else emptySet(),
         artwork = artwork.takeIf { playing.artwork === nowPlaying?.artwork },
     )
@@ -229,7 +237,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private var autoConnectAttempted = false
 
     /** Last prompt posted, so an unchanged one is not reposted on every update. */
-    private var keyboardPrompt: Pair<String, String?>? = null
+    private var keyboardPrompt: Pair<Long, String?>? = null
+    private val playbackRequests = PlaybackRequests()
 
     init {
         dev.atvremote.protocol.Log.enabled = BuildConfig.WIRE_LOGGING
@@ -282,11 +291,21 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        val playing = state.currentMedia
+        val playing = state.currentMedia?.takeIf { state.activePlayer }
         val labels = playing?.mediaLabels()
+        val status = when {
+            state.reconnecting -> str(R.string.reconnecting)
+            state.offline -> str(R.string.notif_disconnected)
+            playing != null -> null
+            state.nowPlayingError != null -> str(R.string.notif_media_unavailable)
+            else -> str(R.string.notif_connected)
+        }
         NotificationBridge.publish(
             NowPlayingSnapshot(
                 deviceName = device.name,
+                token = state.mediaToken,
+                status = status,
+                positionAt = if (state.canSeek) state.playheadAt else 0L,
                 title = labels?.title ?: playing?.let { str(R.string.now_playing) },
                 artist = labels?.subtitle ?: playing?.appName,
                 album = playing?.album,
@@ -295,9 +314,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 canNext = playing != null && state.canNext,
                 rate = if (state.canSeek) state.playheadRate.toFloat() else 0f,
                 playing = playing?.playbackState == PlaybackState.PLAYING,
-                position = state.positionNow()?.takeIf { state.canSeek },
+                position = state.playhead.takeIf { state.canSeek },
                 duration = playing?.position?.second?.takeIf { state.canSeek },
-                volume = state.volume?.takeIf { state.capabilities?.volume == true },
+                volume = state.volume?.takeIf { playing != null && state.capabilities?.volume == true },
             )
         )
 
@@ -322,8 +341,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Offer the keyboard for as long as the TV is asking for text.
      *
-     * Reposted when the field's contents change so the shade reflects what has
-     * landed — which is also what clears the spinner after a direct reply.
+     * Repost on changes to clear the direct reply spinner. Never include
+     * the contents of the field in the notification.
      */
     private fun syncKeyboardNotification(state: UiState) {
         val device = (state.screen as? Screen.Remote)?.device
@@ -335,24 +354,46 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        val prompt = device.name to state.fieldText
+        val prompt = state.fieldToken to state.fieldText
         if (prompt == keyboardPrompt) return
         keyboardPrompt = prompt
-        KeyboardNotification.show(getApplication(), device.name, state.fieldText)
+        KeyboardNotification.show(getApplication(), device.name, state.fieldToken)
     }
 
-    private fun handleRemoteCommand(command: RemoteCommand) {
-        when (command) {
-            is RemoteCommand.PlayPause -> press(Button.PLAY_PAUSE)
-            RemoteCommand.Previous -> skipToPrevious()
-            RemoteCommand.Next -> skipToNext()
-            is RemoteCommand.Skip -> skip(command.seconds)
-            is RemoteCommand.SeekTo -> seekTo(command.seconds)
-            is RemoteCommand.SetVolume -> setVolume(command.level)
-            is RemoteCommand.SendText -> sendText(command.text)
-            is RemoteCommand.AdjustVolume ->
-                if (command.direction > 0) volumeUp()
-                else if (command.direction < 0) volumeDown()
+    private fun handleRemoteCommand(request: RemoteCommand, token: Long) {
+        if (!state.value.accepts(request, token)) return
+        val received = SystemClock.elapsedRealtime()
+        // Never retry an ambiguous result or apply a delayed action to a new session.
+        command(retry = false) {
+            val current = state.value
+            val now = SystemClock.elapsedRealtime()
+            if (remote !== this || !current.accepts(request, token) || now - received > 3000L) return@command
+            when (request) {
+                is RemoteCommand.SetPlaying -> when (playbackRequests.decide(current, request.playing, now)) {
+                    PlaybackAction.PLAY -> play()
+                    PlaybackAction.PAUSE -> pause()
+                    PlaybackAction.TOGGLE -> press(Button.PLAY_PAUSE)
+                    PlaybackAction.IGNORE -> Unit
+                }
+                RemoteCommand.Previous -> navigateTrack(Track.PREVIOUS, current)
+                RemoteCommand.Next -> navigateTrack(Track.NEXT, current)
+                is RemoteCommand.Skip, is RemoteCommand.SeekTo -> {
+                    val position = current.positionNow(now) ?: return@command
+                    val duration = current.currentMedia?.position?.second ?: return@command
+                    val delta = request.seekDelta(position, duration) ?: return@command
+                    skipBy(delta)
+                    nudgePlayhead(delta, token, current.playheadAt)
+                }
+                is RemoteCommand.SetVolume -> {
+                    setVolume(request.level)
+                    refreshVolume()
+                }
+                is RemoteCommand.AdjustVolume -> {
+                    press(if (request.direction > 0) Button.VOLUME_UP else Button.VOLUME_DOWN)
+                    refreshVolume()
+                }
+                is RemoteCommand.SendText -> submitText(request.text)
+            }
         }
     }
 
@@ -1069,13 +1110,15 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendText(text: String) {
         if (text.isEmpty()) return
-        command(retry = false) {
-            val result = sendText(text, clearPrevious = false)
-            _state.update {
-                if (remote !== this) it
-                else if (result == null) it.copy(fieldText = null, error = str(R.string.err_no_field))
-                else it.copy(fieldText = result)
-            }
+        command(retry = false) { submitText(text) }
+    }
+
+    private suspend fun AppleTvRemote.submitText(text: String) {
+        val result = sendText(text, clearPrevious = false)
+        _state.update {
+            if (remote !== this) it
+            else if (result == null) it.copy(fieldText = null, error = str(R.string.err_no_field))
+            else it.copy(fieldText = result)
         }
     }
 
@@ -1103,16 +1146,19 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun navigate(track: Track) = command(retry = false) {
-        val current = state.value
-        if (!current.canNavigate(track)) return@command
+        navigateTrack(track, state.value)
+    }
+
+    private suspend fun AppleTvRemote.navigateTrack(track: Track, current: UiState) {
+        if (!current.canNavigate(track)) return
         if (current.companionSupports(track)) {
             if (track == Track.NEXT) nextTrack() else previousTrack()
-            return@command
+            return
         }
         // A timeout is ambiguous. Never resend a skip to a second channel.
-        val session = link?.media ?: return@command
+        val session = link?.media ?: return
         val result = session.navigate(track)
-        if (result == true || link?.media !== session) return@command
+        if (result == true || link?.media !== session) return
         if (result == false) {
             _state.update {
                 if (link?.media === session && it.sameItem(current.nowPlaying))
@@ -1149,7 +1195,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
      * Move the local anchor immediately, so the scrubber follows the finger
      * instead of snapping back until the device reports the new position.
      */
-    private fun nudgePlayhead(seconds: Double) = _state.update { s ->
+    private fun nudgePlayhead(seconds: Double, token: Long? = null, anchor: Long? = null) = _state.update { s ->
+        // A fresh playhead from the TV wins over the local estimate.
+        if (token != null && (s.mediaToken != token || s.playheadAt != anchor)) return@update s
         val from = s.positionNow() ?: return@update s
         // Only META_ELAPSED is sanity-checked on the way in, so a duration
         // that is negative or NaN reaches here intact and would make coerceIn

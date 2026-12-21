@@ -14,6 +14,10 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 data class NowPlayingSnapshot(
     val deviceName: String,
+    val token: Long,
+    /** Non-null for a plain connection notification without media controls. */
+    val status: String?,
+    val positionAt: Long,
     /** Null while connected with nothing playing. */
     val title: String?,
     val artist: String?,
@@ -30,7 +34,24 @@ data class NowPlayingSnapshot(
     /** Level in 0..1, or null when the Apple TV cannot route volume. */
     val volume: Double?,
 ) {
-    val canSeek get() = duration != null && position != null
+    val active get() = status == null
+    val canSeek get() = active && duration != null && position != null
+
+    // The system fills missing track slots first, then the expanded row.
+    val timedButtons: List<MediaButton> get() = when {
+        !canSeek -> emptyList()
+        canPrevious && !canNext -> listOf(MediaButton.FORWARD, MediaButton.REWIND)
+        else -> listOf(MediaButton.REWIND, MediaButton.FORWARD)
+    }
+
+    val buttons: List<MediaButton> get() = buildList {
+        if (!active) return@buildList
+        if (canPrevious) add(MediaButton.PREVIOUS)
+        if (canSeek) add(MediaButton.REWIND)
+        add(if (playing) MediaButton.PAUSE else MediaButton.PLAY)
+        if (canSeek) add(MediaButton.FORWARD)
+        if (canNext) add(MediaButton.NEXT)
+    }
 }
 
 /** What a notification can ask the Apple TV to do. */
@@ -38,7 +59,7 @@ sealed interface RemoteCommand {
     /** Typed into the shade's reply field while the TV has a field focused. */
     data class SendText(val text: String) : RemoteCommand
 
-    data object PlayPause : RemoteCommand
+    data class SetPlaying(val playing: Boolean) : RemoteCommand
     data object Previous : RemoteCommand
     data object Next : RemoteCommand
     data class Skip(val seconds: Double) : RemoteCommand
@@ -63,19 +84,19 @@ object NotificationBridge {
     val snapshot: StateFlow<NowPlayingSnapshot?> = _snapshot.asStateFlow()
 
     @Volatile
-    private var handler: ((RemoteCommand) -> Unit)? = null
+    private var handler: ((RemoteCommand, Long) -> Unit)? = null
 
     fun publish(snapshot: NowPlayingSnapshot?) {
         _snapshot.value = snapshot
     }
 
     /** The view model claims command handling for as long as it is alive. */
-    fun handleCommands(handler: ((RemoteCommand) -> Unit)?) {
+    fun handleCommands(handler: ((RemoteCommand, Long) -> Unit)?) {
         this.handler = handler
     }
 
     /** Dropped when nothing is connected, which is the honest outcome. */
-    fun send(command: RemoteCommand) {
-        handler?.invoke(command)
+    fun send(command: RemoteCommand, token: Long) {
+        handler?.invoke(command, token)
     }
 }

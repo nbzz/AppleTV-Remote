@@ -36,8 +36,9 @@ Works with modern Apple TVs, where older DMAP-based remote apps no longer do.
   The remote requests missing artwork directly from the Apple TV. Each track
   button appears only when Companion or the media session (MRP) advertises it.
   The video app determines whether track controls change episodes.
-- **Media notification** — track controls are also available to Android in
-  the notification shade and on the lock screen. Android chooses which buttons to show.
+- **Media notification** — Android can show playback, 10-second skips,
+  a scrubber and available track controls in the shade and on the lock screen.
+  With no active media, a quiet connection notification opens the remote.
 
 ## What's changed
 
@@ -330,11 +331,14 @@ open.
 view model, which closes the connections and takes the notification with it.
 Surviving that would mean moving connection ownership into the service.
 
-The keyboard prompt is a separate notification carrying an Android direct-reply
-field, so text can be typed and sent from the shade without unlocking. It is
-raised by the TV's own focus event — deliberately not by the in-app keyboard
-toggle, which the user drives — and reposted as the field's contents change,
-which is also what clears the reply spinner after a send.
+The service deactivates the media session while idle. For playback requests it
+prefers explicit play and pause commands. On toggle-only players it checks the
+reported state and suppresses rapid duplicate requests. Actions expire when
+the media item or connection changes.
+
+The keyboard prompt offers Android direct reply while the TV has a focused
+field. It omits the contents of that field. Lock-screen visibility and reply
+availability depend on Android settings. Replies expire when focus is lost.
 
 ## App icons
 

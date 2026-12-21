@@ -28,13 +28,13 @@ object KeyboardNotification {
     private const val CHANNEL_ID = "keyboard"
     private const val NOTIFICATION_ID = 2
 
-    fun show(context: Context, deviceName: String, existing: String?) {
+    fun show(context: Context, deviceName: String, token: Long) {
         createChannel(context)
 
         val reply = PendingIntent.getBroadcast(
             context,
             0,
-            Intent(context, KeyboardReplyReceiver::class.java),
+            Intent(context, KeyboardReplyReceiver::class.java).setAction("dev.atvremote.app.REPLY.$token"),
             // Mutable, because the system writes the typed text into it.
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
         )
@@ -51,11 +51,9 @@ object KeyboardNotification {
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_keyboard)
             .setContentTitle(context.getString(R.string.notif_type_title, deviceName))
-            .setContentText(
-                existing?.takeIf { it.isNotEmpty() } ?: context.getString(R.string.notif_type_body)
-            )
+            .setContentText(context.getString(R.string.notif_type_body))
             .setContentIntent(openApp(context))
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             // Dismissing it by hand should not fight the focus state on the TV,
             // which is what actually decides whether the prompt belongs there.
             .setOngoing(false)
@@ -106,6 +104,7 @@ class KeyboardReplyReceiver : BroadcastReceiver() {
             ?.getCharSequence(KeyboardNotification.RESULT_KEY)
             ?.toString()
             ?: return
-        if (text.isNotEmpty()) NotificationBridge.send(RemoteCommand.SendText(text))
+        val token = intent.action?.substringAfterLast('.')?.toLongOrNull() ?: return
+        if (text.isNotEmpty()) NotificationBridge.send(RemoteCommand.SendText(text), token)
     }
 }
