@@ -7,6 +7,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 
 /** Buttons available over the Companion HID channel. */
@@ -360,6 +362,8 @@ class AppleTvRemote(
 
     // ---------------------------------------------------------- text input
 
+    private val textMutex = Mutex()
+
     private fun sessionFrom(content: Map<Any?, Any?>): RtiSession? {
         val archive = content["_tiD"] as? ByteArray ?: return null
         return runCatching { RtiPayloads.parseSession(archive) }.getOrNull()
@@ -380,7 +384,9 @@ class AppleTvRemote(
      * Whether a text field currently has focus on the device, and what it
      * already contains. Returns null when nothing is accepting input.
      */
-    suspend fun textInputSession(): RtiSession? {
+    suspend fun textInputSession(): RtiSession? = textMutex.withLock { refreshTextSession() }
+
+    private suspend fun refreshTextSession(): RtiSession? {
         // Restart the session so the returned state is current: the device
         // does not push updates for a session opened before the field focused.
         suppressFocusEvents = true
@@ -398,11 +404,15 @@ class AppleTvRemote(
      * Returns the resulting field contents, or null if no field is focused.
      * Set [clearPrevious] to replace rather than append.
      */
-    suspend fun sendText(text: String, clearPrevious: Boolean = false): String? {
-        val session = textInputSession()
-        if (session == null) {
-            onTextFocus?.invoke(null)
-            return null
+    suspend fun sendText(
+        text: String,
+        clearPrevious: Boolean = false,
+        allowSession: (RtiSession) -> Boolean = { true },
+    ): String? = textMutex.withLock {
+        val session = refreshTextSession()
+        if (session == null || !allowSession(session)) {
+            onTextFocus?.invoke(session)
+            return@withLock null
         }
         var current = session.textBeforeCursor
 
@@ -424,8 +434,8 @@ class AppleTvRemote(
 
         // Re-assert focus: the suppressed echo events above may have left a
         // listener with stale state.
-        onTextFocus?.invoke(session)
-        return current
+        onTextFocus?.invoke(session.copy(textBeforeCursor = current))
+        current
     }
 
     // -------------------------------------------------------------- events

@@ -5,6 +5,7 @@ import dev.atvremote.protocol.companion.MediaCapabilities
 import dev.atvremote.protocol.discovery.AppleTvDevice
 import dev.atvremote.protocol.mrp.NowPlaying
 import dev.atvremote.protocol.mrp.PlaybackState
+import dev.atvremote.protocol.companion.RtiSession
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -108,12 +109,36 @@ class NotificationControlsTest {
         assertTrue(state.accepts(RemoteCommand.AdjustVolume(1), state.mediaToken))
     }
 
+    @Test fun appAndNotificationCommandsExpireOnNewMediaOrReconnect() {
+        val source = state.copy(capabilities = MediaCapabilities.fromFlags(12))
+        val other = source.withNowPlaying(episode.copy(itemId = "13"), 2000)
+        val restored = source.withNowPlaying(null, 2000).withNowPlaying(episode, 3000)
+        for (request in listOf(REWIND.command, FORWARD.command, RemoteCommand.SeekTo(40.0),
+            NEXT.command, PREVIOUS.command)) {
+            assertTrue(source.accepts(request, source.mediaToken))
+            assertFalse(other.accepts(request, source.mediaToken))
+            assertFalse(restored.accepts(request, source.mediaToken))
+        }
+    }
+
+    @Test fun changingFieldsWithoutBlurInvalidatesQueuedTextAndClear() {
+        val first = state.withTextFocus(RtiSession(byteArrayOf(1), "same"))
+        val replacement = RtiSession(byteArrayOf(2), "same")
+        val second = first.withTextFocus(replacement)
+        assertNotEquals(first.fieldToken, second.fieldToken)
+        assertFalse(second.accepts(RemoteCommand.SendText("old"), first.fieldToken))
+        assertFalse(second.accepts(RemoteCommand.ClearText, first.fieldToken))
+        // A switch can first be discovered by the final refresh immediately before sending.
+        assertFalse(first.acceptsField(replacement, first.fieldToken))
+        assertTrue(second.acceptsField(replacement.copy(sessionUuid = byteArrayOf(2)), second.fieldToken))
+    }
+
     @Test fun replyIsBoundToOneContinuousFocus() {
-        val first = state.withTextFocus("")
+        val first = state.withTextFocus(RtiSession(byteArrayOf(1), ""))
         val message = RemoteCommand.SendText("Example")
-        assertTrue(first.withTextFocus("a").accepts(message, first.fieldToken))
+        assertTrue(first.withTextFocus(RtiSession(byteArrayOf(1), "a")).accepts(message, first.fieldToken))
         val closed = first.withTextFocus(null)
         assertFalse(closed.accepts(message, first.fieldToken))
-        assertFalse(closed.withTextFocus("").accepts(message, first.fieldToken))
+        assertFalse(closed.withTextFocus(RtiSession(byteArrayOf(1), "")).accepts(message, first.fieldToken))
     }
 }

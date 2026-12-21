@@ -143,7 +143,7 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // Keep a draft across panel switches, never across TV fields or devices.
-    var draft by remember(device.credentialKey, state.textFieldFocused) { mutableStateOf("") }
+    var draft by remember(device.credentialKey, state.fieldToken) { mutableStateOf("") }
 
     fun switchTo(target: RemotePanel) {
         if (keyboardOpen) {
@@ -570,10 +570,11 @@ private fun TextEntry(state: UiState, vm: RemoteViewModel, draft: String, onDraf
         else if (imeWasVisible) vm.closePanel(RemotePanel.KEYBOARD)
     }
 
-    val canSend = draft.isNotEmpty() && state.fieldText != null && !state.checkingField
+    val fieldText = state.fieldText
+    val canSend = draft.isNotEmpty() && fieldText != null && !state.checkingField
     fun submit() {
         if (!canSend) return
-        vm.sendText(draft)
+        vm.handleRemoteCommand(RemoteCommand.SendText(draft), state.fieldToken)
         onDraft("")
     }
 
@@ -588,7 +589,7 @@ private fun TextEntry(state: UiState, vm: RemoteViewModel, draft: String, onDraf
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.type_on_tv)) },
                 keyboardOptions = KeyboardOptions(
-                    imeAction = if (state.fieldText == null) ImeAction.Done else ImeAction.Send,
+                    imeAction = if (fieldText == null) ImeAction.Done else ImeAction.Send,
                 ),
                 keyboardActions = KeyboardActions(
                     onSend = { submit() },
@@ -599,18 +600,20 @@ private fun TextEntry(state: UiState, vm: RemoteViewModel, draft: String, onDraf
                 Spacer(Modifier.width(8.dp))
                 TextAction(Icons.Default.Send, stringResource(R.string.send_text)) { submit() }
             }
-            if (!state.fieldText.isNullOrEmpty() && !state.checkingField) {
+            if (!fieldText.isNullOrEmpty() && !state.checkingField) {
                 Spacer(Modifier.width(4.dp))
-                TextAction(Icons.Default.Backspace, stringResource(R.string.clear_field), vm::clearText)
+                TextAction(Icons.Default.Backspace, stringResource(R.string.clear_field)) {
+                    vm.handleRemoteCommand(RemoteCommand.ClearText, state.fieldToken)
+                }
             }
         }
 
         Spacer(Modifier.height(6.dp))
         val status = when {
             state.checkingField -> stringResource(R.string.checking_field)
-            state.fieldText == null -> stringResource(R.string.no_field)
-            state.fieldText.isEmpty() -> stringResource(R.string.field_empty)
-            else -> stringResource(R.string.field_is, state.fieldText)
+            fieldText == null -> stringResource(R.string.no_field)
+            fieldText.isEmpty() -> stringResource(R.string.field_empty)
+            else -> stringResource(R.string.field_is, fieldText)
         }
         Text(
             status,
@@ -726,38 +729,38 @@ private fun PlaybackControls(state: UiState, vm: RemoteViewModel) {
     } else {
         Spacer(Modifier.height(6.dp))
     }
+    fun send(button: MediaButton) = vm.handleRemoteCommand(button.command, state.mediaToken)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
         if (state.canPrevious) {
-            TransportButton(Icons.Default.SkipPrevious, stringResource(R.string.previous_track), vm::skipToPrevious)
+            TransportButton(Icons.Default.SkipPrevious, stringResource(R.string.previous_track)) { send(MediaButton.PREVIOUS) }
         }
         if (state.canSeek) {
-            TransportButton(Icons.Default.Replay10, stringResource(R.string.skip_back)) { vm.skip(-SKIP_SECONDS) }
-            TransportButton(Icons.Default.Forward10, stringResource(R.string.skip_forward)) { vm.skip(SKIP_SECONDS) }
+            TransportButton(Icons.Default.Replay10, stringResource(R.string.skip_back)) { send(MediaButton.REWIND) }
+            TransportButton(Icons.Default.Forward10, stringResource(R.string.skip_forward)) { send(MediaButton.FORWARD) }
         }
         if (state.canNext) {
-            TransportButton(Icons.Default.SkipNext, stringResource(R.string.next_track), vm::skipToNext)
+            TransportButton(Icons.Default.SkipNext, stringResource(R.string.next_track)) { send(MediaButton.NEXT) }
         }
     }
 }
-
-private const val SKIP_SECONDS = 10.0
 
 /** Tick only this row. A drag updates the preview and sends one command on release. */
 @Composable
 private fun PlaybackProgress(state: UiState, vm: RemoteViewModel, modifier: Modifier) {
     val playing = state.currentMedia ?: return
     val duration = playing.position?.second ?: return
-    var position by remember(state.playhead, state.playheadAt, state.playheadRate, duration) {
+    var position by remember(state.mediaToken, state.playhead, state.playheadAt, state.playheadRate, duration) {
         mutableStateOf(state.positionNow())
     }
-    LaunchedEffect(state.playhead, state.playheadAt, state.playheadRate, duration) {
+    LaunchedEffect(state.mediaToken, state.playhead, state.playheadAt, state.playheadRate, duration) {
         while (state.playheadRate > 0) {
             delay(500)
             position = state.positionNow()
         }
     }
 
-    var scrubbing by remember(playing.itemId, playing.title, duration) { mutableStateOf<Float?>(null) }
+    fun seekTo(seconds: Double) = vm.handleRemoteCommand(RemoteCommand.SeekTo(seconds), state.mediaToken)
+    var scrubbing by remember(state.mediaToken, duration) { mutableStateOf<Float?>(null) }
     val elapsed = position ?: return
     val fraction = scrubbing ?: (elapsed / duration).toFloat().coerceIn(0f, 1f)
     val shown = scrubbing?.let { it * duration } ?: elapsed
@@ -770,20 +773,20 @@ private fun PlaybackProgress(state: UiState, vm: RemoteViewModel, modifier: Modi
             .semantics(mergeDescendants = true) {
                 progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
                 setProgress { value ->
-                    vm.seekTo(value.coerceIn(0f, 1f) * duration)
+                    seekTo(value.coerceIn(0f, 1f) * duration)
                     true
                 }
             }
-            .pointerInput(playing.itemId, playing.title, duration) {
+            .pointerInput(state.mediaToken, duration) {
                 detectTapGestures {
-                    vm.seekTo((it.x / size.width).coerceIn(0f, 1f) * duration)
+                    seekTo((it.x / size.width).coerceIn(0f, 1f) * duration)
                 }
             }
-            .pointerInput(playing.itemId, playing.title, duration) {
+            .pointerInput(state.mediaToken, duration) {
                 detectHorizontalDragGestures(
                     onDragStart = { scrubbing = (it.x / size.width).coerceIn(0f, 1f) },
                     onDragEnd = {
-                        scrubbing?.let { vm.seekTo(it * duration) }
+                        scrubbing?.let { seekTo(it * duration) }
                         scrubbing = null
                     },
                     onDragCancel = { scrubbing = null },

@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.atvremote.protocol.companion.AppInfo
+import dev.atvremote.protocol.companion.RtiSession
 import dev.atvremote.protocol.companion.AppleTvRemote
 import dev.atvremote.protocol.companion.Button
 import dev.atvremote.protocol.companion.CompanionClient
@@ -67,13 +68,7 @@ data class UiState(
     /** Null until the device reports what it can actually control. */
     val capabilities: MediaCapabilities? = null,
     val panel: RemotePanel = RemotePanel.REMOTE,
-    /** Text currently in the focused field on the TV, null if none is focused. */
-    val fieldText: String? = null,
-    /**
-     * Whether the TV itself reports a focused field, as opposed to the user
-     * having opened the keyboard by hand.
-     */
-    val textFieldFocused: Boolean = false,
+    val fieldSession: RtiSession? = null,
     val fieldToken: Long = System.nanoTime(),
     val mediaToken: Long = System.nanoTime(),
     val checkingField: Boolean = false,
@@ -99,16 +94,20 @@ data class UiState(
     fun togglePanel(target: RemotePanel): UiState =
         copy(panel = if (panel == target) RemotePanel.REMOTE else target)
 
-    // An update for an already focused TV field must not reopen a keyboard
-    // the user has dismissed or replaced with the app grid.
-    fun withTextFocus(text: String?): UiState = copy(
+    val textFieldFocused get() = fieldSession != null
+    val fieldText get() = fieldSession?.textBeforeCursor
+
+    // The TV can replace one field with another without sending a blur in between.
+    fun withTextFocus(session: RtiSession?, updatePanel: Boolean = true): UiState = copy(
         panel = when {
-            text != null && !textFieldFocused -> RemotePanel.KEYBOARD
-            text == null && panel == RemotePanel.KEYBOARD -> RemotePanel.REMOTE
+            !updatePanel -> panel
+            session != null && !textFieldFocused -> RemotePanel.KEYBOARD
+            session == null && panel == RemotePanel.KEYBOARD -> RemotePanel.REMOTE
             else -> panel
         },
-        fieldToken = if ((text != null) != textFieldFocused) System.nanoTime() else fieldToken,
-        textFieldFocused = text != null, fieldText = text, checkingField = false,
+        fieldToken = if (fieldSession?.sessionUuid.contentEquals(session?.sessionUuid))
+            fieldToken else System.nanoTime(),
+        fieldSession = session, checkingField = false,
     )
 
     // Infuse may retain a paused playhead after clearing the current item.
@@ -360,7 +359,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         KeyboardNotification.show(getApplication(), device.name, state.fieldToken)
     }
 
-    private fun handleRemoteCommand(request: RemoteCommand, token: Long) {
+    internal fun handleRemoteCommand(request: RemoteCommand, token: Long) {
         if (!state.value.accepts(request, token)) return
         val received = SystemClock.elapsedRealtime()
         // Never retry an ambiguous result or apply a delayed action to a new session.
@@ -392,7 +391,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     press(if (request.direction > 0) Button.VOLUME_UP else Button.VOLUME_DOWN)
                     refreshVolume()
                 }
-                is RemoteCommand.SendText -> submitText(request.text)
+                is RemoteCommand.SendText, RemoteCommand.ClearText -> {
+                    val text = (request as? RemoteCommand.SendText)?.text.orEmpty()
+                    val result = sendText(text, clearPrevious = request == RemoteCommand.ClearText) { session ->
+                        remote === this && state.value.acceptsField(session, token)
+                    }
+                    if (result == null) _state.update {
+                        if (remote === this && !it.textFieldFocused) it.copy(error = str(R.string.err_no_field))
+                        else it
+                    }
+                }
             }
         }
     }
@@ -633,7 +641,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
         r.onTextFocus = { session ->
             _state.update { st ->
-                if (current()) st.withTextFocus(session?.textBeforeCursor) else st
+                if (current()) st.withTextFocus(session) else st
             }
         }
         r.onCapabilities = { caps ->
@@ -656,8 +664,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun UiState.disconnected() = withNowPlaying(null).copy(
-        offline = true, capabilities = null, volume = null, textFieldFocused = false,
-        fieldText = null, checkingField = false, panel = RemotePanel.REMOTE,
+        offline = true, capabilities = null, volume = null, fieldSession = null,
+        fieldToken = System.nanoTime(), checkingField = false, panel = RemotePanel.REMOTE,
     )
 
     /** All socket changes go through the selected TV's gate. */
@@ -1100,31 +1108,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val session = textInputSession()
             _state.update {
                 if (remote === this && it.checkingField && it.panel == RemotePanel.KEYBOARD)
-                    it.copy(fieldText = session?.textBeforeCursor)
+                    it.withTextFocus(session, updatePanel = false)
                 else it
             }
         } finally {
             _state.update { if (remote === this) it.copy(checkingField = false) else it }
         }
-    }
-
-    fun sendText(text: String) {
-        if (text.isEmpty()) return
-        command(retry = false) { submitText(text) }
-    }
-
-    private suspend fun AppleTvRemote.submitText(text: String) {
-        val result = sendText(text, clearPrevious = false)
-        _state.update {
-            if (remote !== this) it
-            else if (result == null) it.copy(fieldText = null, error = str(R.string.err_no_field))
-            else it.copy(fieldText = result)
-        }
-    }
-
-    fun clearText() = command(retry = false) {
-        val result = sendText("", clearPrevious = true)
-        _state.update { if (remote === this) it.copy(fieldText = result) else it }
     }
 
     fun loadApps() = command {
@@ -1136,18 +1125,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Long enough for tvOS to read a hold rather than a tap. */
     private val HOLD_MS = 1000L
-
-    fun skipToPrevious() {
-        if (state.value.canPrevious) navigate(Track.PREVIOUS)
-    }
-
-    fun skipToNext() {
-        if (state.value.canNext) navigate(Track.NEXT)
-    }
-
-    private fun navigate(track: Track) = command(retry = false) {
-        navigateTrack(track, state.value)
-    }
 
     private suspend fun AppleTvRemote.navigateTrack(track: Track, current: UiState) {
         if (!current.canNavigate(track)) return
@@ -1174,30 +1151,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Seek relative to the current position; negative rewinds. */
-    fun skip(seconds: Double) {
-        if (!state.value.canSeek) return
-        nudgePlayhead(seconds)
-        command(retry = false) { skipBy(seconds) }
-    }
-
-    /**
-     * Seek to an absolute position. Companion Link only offers a relative
-     * skip, so this asks for the difference from where the playhead is
-     * believed to be.
-     */
-    fun seekTo(seconds: Double) {
-        val current = _state.value.positionNow() ?: return
-        skip(seconds - current)
-    }
-
-    /**
-     * Move the local anchor immediately, so the scrubber follows the finger
-     * instead of snapping back until the device reports the new position.
-     */
-    private fun nudgePlayhead(seconds: Double, token: Long? = null, anchor: Long? = null) = _state.update { s ->
+    private fun nudgePlayhead(seconds: Double, token: Long, anchor: Long) = _state.update { s ->
         // A fresh playhead from the TV wins over the local estimate.
-        if (token != null && (s.mediaToken != token || s.playheadAt != anchor)) return@update s
+        if (s.mediaToken != token || s.playheadAt != anchor) return@update s
         val from = s.positionNow() ?: return@update s
         // Only META_ELAPSED is sanity-checked on the way in, so a duration
         // that is negative or NaN reaches here intact and would make coerceIn

@@ -1,5 +1,6 @@
 package dev.atvremote.app
 
+import dev.atvremote.protocol.companion.RtiSession
 import dev.atvremote.protocol.mrp.PlaybackState
 
 /** Shared by notification actions and MediaSession custom actions. */
@@ -30,11 +31,17 @@ internal fun RemoteCommand.seekDelta(position: Double, duration: Double): Double
     return (target.coerceIn(0.0, duration) - position).takeUnless { it == 0.0 }
 }
 
+/** Check again after the TV has replied to the text session refresh. */
+internal fun UiState.acceptsField(session: RtiSession, token: Long): Boolean =
+    screen is Screen.Remote && !offline && !reconnecting && fieldToken == token &&
+        fieldSession?.sessionUuid.contentEquals(session.sessionUuid)
+
 /** Recheck after any connection probe. An old button never belongs to a new item. */
 internal fun UiState.accepts(command: RemoteCommand, token: Long): Boolean {
     if (screen !is Screen.Remote || offline || reconnecting) return false
-    if (command is RemoteCommand.SendText) {
-        return textFieldFocused && fieldToken == token && command.text.isNotEmpty()
+    if (command is RemoteCommand.SendText || command == RemoteCommand.ClearText) {
+        return textFieldFocused && fieldToken == token &&
+            (command !is RemoteCommand.SendText || command.text.isNotEmpty())
     }
     if (!activePlayer || mediaToken != token) return false
     return when (command) {
@@ -46,7 +53,7 @@ internal fun UiState.accepts(command: RemoteCommand, token: Long): Boolean {
         is RemoteCommand.AdjustVolume -> capabilities?.volume == true &&
             (command.direction == 1 || command.direction == -1)
         is RemoteCommand.SetPlaying -> true
-        is RemoteCommand.SendText -> false
+        is RemoteCommand.SendText, RemoteCommand.ClearText -> false
     }
 }
 

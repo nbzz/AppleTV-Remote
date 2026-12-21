@@ -52,8 +52,13 @@ class Ap2Session(
     private val locations = mutableMapOf<String, Int>()
     private val commands = mutableMapOf<String, Navigation>()
     private val defaults = mutableMapOf<String, Navigation>()
-    private var requested: ArtworkKey? = null
-    private var artworkId: String? = null
+    private val covers = ArtworkRequests(scope) { id, key ->
+        try {
+            dataChannel?.sendProtobuf(PlaybackRequests.artwork(id, key.index))
+        } catch (e: Exception) {
+            onMediaDiagnostic?.invoke("cover request failed")
+        }
+    }
     private val replies = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     var onMediaDiagnostic: ((String) -> Unit)? = null
 
@@ -209,8 +214,7 @@ class Ap2Session(
             return
         }
         if (id != null && id.startsWith("cover-")) {
-            if (id != artworkId) return
-            val key = requested ?: return
+            val key = covers.match(id) ?: return
             val state = message.message(Mrp.EXT_SET_STATE)
             val bytes = state?.let { key.extract(it) }
             onMediaDiagnostic?.invoke("queue reply type=$type error=${message.varint(4)} cover=${bytes?.size}")
@@ -320,16 +324,8 @@ class Ap2Session(
         val navigation = (commands[bundle] ?: Navigation()).withDefaults(defaults[bundle] ?: Navigation())
         val state = entry.copy(navigation = navigation)
         val key = ArtworkKey(bundle, locations[bundle] ?: 0, state.itemId, state.title)
-        if (key != requested) {
-            requested = key
-            artworkId = null
+        if (covers.update(key, hasImage = state.artwork != null)) {
             onMediaDiagnostic?.invoke("active=$bundle navigation=$navigation inline=${state.artwork?.size}")
-            if (state.artwork == null && (key.title != null || key.itemId != null)) {
-                val id = "cover-" + UUID.randomUUID()
-                artworkId = id
-                runCatching { dataChannel?.sendProtobuf(PlaybackRequests.artwork(id, key.index)) }
-                    .onFailure { onMediaDiagnostic?.invoke("cover request failed") }
-            }
         }
         if (state == nowPlaying) return
         nowPlaying = state
@@ -342,6 +338,7 @@ class Ap2Session(
         onMediaDiagnostic = null
         replies.values.forEach { it.complete(false) }
         replies.clear()
+        covers.close()
         feedbackJob?.cancel()
         dataChannel?.close()
         eventChannel?.close()

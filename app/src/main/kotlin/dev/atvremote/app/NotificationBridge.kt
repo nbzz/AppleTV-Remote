@@ -58,6 +58,7 @@ data class NowPlayingSnapshot(
 sealed interface RemoteCommand {
     /** Typed into the shade's reply field while the TV has a field focused. */
     data class SendText(val text: String) : RemoteCommand
+    data object ClearText : RemoteCommand
 
     data class SetPlaying(val playing: Boolean) : RemoteCommand
     data object Previous : RemoteCommand
