@@ -65,11 +65,25 @@ class PlaybackTest {
 
     @Test fun infuseTitlesKeepEpisodeNamesAndRemoveOnlyRepeatedNumbers() {
         val series = "青之芦苇 - 第 2 季 ∙ 第 12 集"
-        assertEquals(MediaLabels("青之芦苇", "第 2 季 · 第 12 集"),
-            track.copy(title = "$series - 第 12 集").mediaLabels())
-        assertEquals(MediaLabels("青之芦苇", "第 2 季 · 第 12 集 · 决赛"),
-            track.copy(title = "$series - 决赛").mediaLabels())
+        val numbered = track.copy(title = "$series - 第 12 集").mediaLabels()
+        assertEquals(MediaLabels("青之芦苇", null, "第 2 季 · 第 12 集"), numbered)
+        assertEquals("第 2 季 · 第 12 集", numbered.subtitle)
+        val named = track.copy(title = "$series - 决赛").mediaLabels()
+        assertEquals(MediaLabels("青之芦苇", "决赛", "第 2 季 · 第 12 集"), named)
+        assertEquals("第 2 季 · 第 12 集 · 决赛", named.subtitle)
         assertEquals(MediaLabels("A - B", "Artist"), track.copy(title = "A - B", artist = "Artist").mediaLabels())
+    }
+
+    @Test fun artworkFitsPostersStillsAndAlbumsWithoutCropping() {
+        fun checkSize(w: Int, h: Int, expectedWidth: Float, expectedHeight: Float) {
+            val size = artworkSize(w, h)
+            assertEquals(expectedWidth, size.width.value, 0.01f)
+            assertEquals(expectedHeight, size.height.value, 0.01f)
+        }
+        checkSize(104, 156, 64f, 96f)
+        checkSize(1920, 1080, 112f, 63f)
+        checkSize(400, 400, 76f, 76f)
+        checkSize(300, 400, 72f, 96f)
     }
 
     @Test fun coverUpdateKeepsAnchorAndPauseFreezesAtCurrentPosition() {

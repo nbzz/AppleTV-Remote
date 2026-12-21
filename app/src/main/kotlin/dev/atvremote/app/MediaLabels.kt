@@ -2,7 +2,15 @@ package dev.atvremote.app
 
 import dev.atvremote.protocol.mrp.NowPlaying
 
-internal data class MediaLabels(val title: String?, val subtitle: String?)
+internal data class MediaLabels(
+    val title: String?,
+    val detail: String?,
+    val episodeNumber: String? = null,
+) {
+    // System media controls have only one line for the secondary information.
+    val subtitle: String?
+        get() = if (episodeNumber == null) detail else listOfNotNull(episodeNumber, detail).joinToString(" · ")
+}
 
 // Infuse can report the episode number twice when there is no episode name.
 private val episodeTitle = Regex(
@@ -18,5 +26,5 @@ internal fun NowPlaying.mediaLabels(): MediaLabels {
     val episodeName = suffix.trim().takeUnless {
         it.isEmpty() || it.replace(" ", "") == "第${episode}集"
     }
-    return MediaLabels(series, listOfNotNull(number, episodeName).joinToString(" · "))
+    return MediaLabels(series, episodeName, number)
 }

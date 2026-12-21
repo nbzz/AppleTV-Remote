@@ -113,6 +113,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardActions
@@ -279,11 +280,13 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
                 }
             }
             RemotePanel.REMOTE -> {
+                // Let the gaps absorb the extra height of a full poster.
+                val padWeight = if (state.currentMedia != null) 11.5f else 10f
                 Spacer(Modifier.weight(1f))
                 NowPlayingSection(device, state, vm)
                 Spacer(Modifier.weight(1f))
                 Box(
-                    modifier = Modifier.weight(10f).fillMaxWidth().animateContentSize(),
+                    modifier = Modifier.weight(padWeight).fillMaxWidth().animateContentSize(),
                     contentAlignment = Alignment.Center,
                 ) {
                     TouchPad(
@@ -634,6 +637,13 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
     val labels = remember(playing.title, playing.artist) { playing.mediaLabels() }
     val colors = MaterialTheme.colorScheme
     val hasTracks = state.canPrevious || state.canNext
+    val artwork = state.artwork?.takeIf { playing.isActive }
+    val imageSize = when {
+        artwork != null -> artworkSize(artwork.width, artwork.height)
+        !playing.isActive -> DpSize(48.dp, 48.dp)
+        labels.episodeNumber != null -> artworkSize(2, 3)
+        else -> DpSize(76.dp, 76.dp)
+    }
     Column(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
@@ -642,16 +652,15 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(if (playing.isActive) 76.dp else 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                Modifier.size(imageSize).clip(RoundedCornerShape(9.dp))
                     .background(colors.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                if (playing.isActive && state.artwork != null) {
+                if (artwork != null) {
                     Image(
-                        bitmap = state.artwork.asImageBitmap(),
+                        bitmap = artwork.asImageBitmap(),
                         contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -659,28 +668,29 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
                 }
             }
             Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val stateLabel = when (playing.playbackState) {
                     PlaybackState.SEEKING -> stringResource(R.string.state_seeking)
                     PlaybackState.INTERRUPTED -> stringResource(R.string.state_interrupted)
                     else -> null
                 }
-                val caption = listOfNotNull(playing.appName, stateLabel).joinToString(" · ")
+                val caption = listOfNotNull(playing.appName, stateLabel, labels.episodeNumber).joinToString(" · ")
                 if (caption.isNotBlank()) {
                     Text(
                         caption, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
-                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = colors.onSurfaceVariant, maxLines = if (labels.episodeNumber != null) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(
                     labels.title ?: stringResource(if (playing.isActive) R.string.now_playing else R.string.nothing_playing),
-                    fontSize = if (playing.isActive) 18.sp else 15.sp,
-                    lineHeight = 23.sp, fontWeight = FontWeight.SemiBold,
+                    fontSize = if (playing.isActive) 19.sp else 15.sp,
+                    lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                labels.subtitle?.let {
+                labels.detail?.let {
                     Text(
-                        it, fontSize = 13.sp, lineHeight = 18.sp,
+                        it, fontSize = 14.sp, lineHeight = 20.sp,
                         color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -690,7 +700,7 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
         // One row for a typical video. Keep a full-width seek bar when the
         // player also offers track controls, even on narrow phones.
         if (state.canSeek || hasTracks) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             if (hasTracks && state.canSeek) PlaybackProgress(state, vm, Modifier.fillMaxWidth())
             Row(
                 Modifier.fillMaxWidth(),
