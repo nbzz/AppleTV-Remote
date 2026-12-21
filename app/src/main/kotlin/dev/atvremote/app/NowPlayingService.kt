@@ -116,15 +116,15 @@ class NowPlayingService : Service() {
         session.setMetadata(metadata.build())
 
         var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-            PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_REWIND or
-            PlaybackState.ACTION_FAST_FORWARD
+            PlaybackState.ACTION_PLAY_PAUSE
         if (snapshot.canPrevious) actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
         if (snapshot.canNext) actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
         // Both halves are needed: seeking is relative to the current playhead,
         // so advertising it without one gives the shade a scrubber whose every
         // drag is silently discarded.
-        if (snapshot.duration != null && snapshot.position != null) {
-            actions = actions or PlaybackState.ACTION_SEEK_TO
+        if (snapshot.canSeek) {
+            actions = actions or PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_REWIND or
+                PlaybackState.ACTION_FAST_FORWARD
         }
 
         session.setPlaybackState(
@@ -184,8 +184,10 @@ class NowPlayingService : Service() {
         val playing = snapshot?.playing == true
         // Older Android versions render up to five actions. Keep play in
         // the middle and prefer track navigation in the three compact slots.
-        val playIndex = if (snapshot?.canPrevious == true) 2 else 1
-        val lastIndex = playIndex + if (snapshot?.canNext == true) 2 else 1
+        val seekButtonsPerSide = if (snapshot?.canSeek == true) 1 else 0
+        val playIndex = seekButtonsPerSide + if (snapshot?.canPrevious == true) 1 else 0
+        val lastIndex = playIndex + seekButtonsPerSide + if (snapshot?.canNext == true) 1 else 0
+        val compact = listOf(0, playIndex, lastIndex).distinct().toIntArray()
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(snapshot?.title ?: nothingPlaying)
@@ -198,21 +200,24 @@ class NowPlayingService : Service() {
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
-                    .setShowActionsInCompactView(0, playIndex, lastIndex)
+                    .setShowActionsInCompactView(*compact)
             )
         if (snapshot?.canPrevious == true) {
             builder.addAction(action(R.drawable.ic_media_previous, getString(R.string.previous_track), ACTION_PREVIOUS))
         }
-        builder
-            .addAction(action(R.drawable.ic_media_rewind, getString(R.string.skip_back), ACTION_REWIND))
-            .addAction(
-                action(
-                    if (playing) R.drawable.ic_media_pause else R.drawable.ic_media_play,
-                    if (playing) getString(R.string.pause) else getString(R.string.play),
-                    ACTION_PLAY_PAUSE,
-                )
+        if (snapshot?.canSeek == true) {
+            builder.addAction(action(R.drawable.ic_media_rewind, getString(R.string.skip_back), ACTION_REWIND))
+        }
+        builder.addAction(
+            action(
+                if (playing) R.drawable.ic_media_pause else R.drawable.ic_media_play,
+                if (playing) getString(R.string.pause) else getString(R.string.play),
+                ACTION_PLAY_PAUSE,
             )
-            .addAction(action(R.drawable.ic_media_forward, getString(R.string.skip_forward), ACTION_FORWARD))
+        )
+        if (snapshot?.canSeek == true) {
+            builder.addAction(action(R.drawable.ic_media_forward, getString(R.string.skip_forward), ACTION_FORWARD))
+        }
 
         if (snapshot?.canNext == true) {
             builder.addAction(action(R.drawable.ic_media_next, getString(R.string.next_track), ACTION_NEXT))

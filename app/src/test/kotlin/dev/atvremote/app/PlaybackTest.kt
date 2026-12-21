@@ -1,6 +1,8 @@
 package dev.atvremote.app
 
 import dev.atvremote.protocol.companion.MediaCapabilities
+import dev.atvremote.protocol.mrp.Navigation
+import dev.atvremote.protocol.mrp.Track
 import dev.atvremote.protocol.mrp.NowPlaying
 import dev.atvremote.protocol.mrp.PlaybackState
 import org.junit.Assert.*
@@ -12,24 +14,47 @@ class PlaybackTest {
         elapsedTime = 20.0, duration = 100.0, playbackRate = 1.5,
     )
 
-    @Test fun trackControlsRespectEachCapabilityAndReconnection() {
-        val unknown = UiState()
-        assertTrue(unknown.canNext && unknown.canPrevious)
-        val next = unknown.copy(capabilities = MediaCapabilities.fromFlags(4))
+    private val player = UiState(airplayPaired = true).withNowPlaying(track, 1000)
+
+    @Test fun trackControlsNeedAnExplicitCapabilityInEachDirection() {
+        assertFalse(player.canNext || player.canPrevious)
+        val volumeOnly = player.copy(capabilities = MediaCapabilities(volume = true))
+        assertFalse(volumeOnly.canNext || volumeOnly.canPrevious)
+        val next = player.copy(capabilities = MediaCapabilities.fromFlags(4))
         assertTrue(next.canNext && !next.canPrevious)
-        val previous = unknown.copy(capabilities = MediaCapabilities.fromFlags(8))
+        val previous = player.copy(capabilities = MediaCapabilities.fromFlags(8))
         assertTrue(previous.canPrevious && !previous.canNext)
-        val reconnecting = unknown.copy(reconnecting = true)
-        assertFalse(reconnecting.canPrevious || reconnecting.canNext)
+        val mrp = volumeOnly.withNowPlaying(track.copy(navigation = Navigation(previous = 35)), 2000)
+        assertTrue(mrp.canPrevious && !mrp.canNext)
+        assertFalse(mrp.withNowPlaying(track, 3000).canPrevious)
     }
 
-    @Test fun pairedPlayerCanTryMrpWhenCompanionOnlyAdvertisesVolume() {
-        val player = UiState(airplayPaired = true, nowPlaying = track,
-            capabilities = MediaCapabilities(volume = true))
-        assertTrue(player.canNext && player.canPrevious)
-        assertFalse(player.copy(offline = true).canNext)
-        assertFalse(player.copy(reconnecting = true).canPrevious)
-        assertFalse(player.copy(airplayPaired = false).canNext)
+    @Test fun noMediaControlsForInactivePlayerOrDisconnectedSession() {
+        val both = player.copy(capabilities = MediaCapabilities.fromFlags(12))
+        assertTrue(both.canNext && both.canPrevious && both.canSeek)
+        listOf(
+            both.copy(offline = true), both.copy(reconnecting = true), both.copy(airplayPaired = false),
+            both.withNowPlaying(null, 2000),
+            both.withNowPlaying(track.copy(playbackState = PlaybackState.STOPPED), 2000),
+        ).forEach { assertFalse(it.canNext || it.canPrevious || it.canSeek) }
+        assertFalse(both.withNowPlaying(track.copy(duration = null), 2000).canSeek)
+        assertTrue(both.withNowPlaying(track.copy(playbackState = PlaybackState.PAUSED), 2000).canSeek)
+    }
+
+    @Test fun rejectedDirectionStaysHiddenUntilItemChanges() {
+        val rejected = player.copy(capabilities = MediaCapabilities.fromFlags(12), rejectedTracks = setOf(Track.NEXT))
+        assertTrue(rejected.canPrevious && !rejected.canNext)
+        assertFalse(rejected.withNowPlaying(track.copy(elapsedTime = 25.0), 2000).canNext)
+        assertTrue(rejected.withNowPlaying(track.copy(title = "New"), 3000).canNext)
+    }
+
+    @Test fun infuseTitlesKeepEpisodeNamesAndRemoveOnlyRepeatedNumbers() {
+        val series = "青之芦苇 - 第 2 季 ∙ 第 12 集"
+        assertEquals(MediaLabels("青之芦苇", "第 2 季 · 第 12 集"),
+            track.copy(title = "$series - 第 12 集").mediaLabels())
+        assertEquals(MediaLabels("青之芦苇", "第 2 季 · 第 12 集 · 决赛"),
+            track.copy(title = "$series - 决赛").mediaLabels())
+        assertEquals(MediaLabels("A - B", "Artist"), track.copy(title = "A - B", artist = "Artist").mediaLabels())
     }
 
     @Test fun coverUpdateKeepsAnchorAndPauseFreezesAtCurrentPosition() {

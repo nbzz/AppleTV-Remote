@@ -29,7 +29,9 @@ data class NowPlayingSnapshot(
     val duration: Double?,
     /** Level in 0..1, or null when the Apple TV cannot route volume. */
     val volume: Double?,
-)
+) {
+    val canSeek get() = duration != null && position != null
+}
 
 /** What a notification can ask the Apple TV to do. */
 sealed interface RemoteCommand {

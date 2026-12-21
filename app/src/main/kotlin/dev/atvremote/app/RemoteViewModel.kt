@@ -1,6 +1,7 @@
 package dev.atvremote.app
 
 import android.app.Application
+import android.widget.Toast
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -69,6 +70,7 @@ data class UiState(
     val textFieldFocused: Boolean = false,
     val checkingField: Boolean = false,
     val nowPlaying: NowPlaying? = null,
+    val rejectedTracks: Set<Track> = emptySet(),
     /** Playhead in seconds as of [playheadAt], or null if none is known. */
     val playhead: Double? = null,
     val playheadAt: Long = 0L,
@@ -86,11 +88,26 @@ data class UiState(
     val error: String? = null,
     val pairedKeys: Set<String> = emptySet(),
 ) {
-    // Companion describes only its own controls. A paired MRP player may
-    // accept queue commands independently, even without advertised flags.
-    val hasPlayer get() = airplayPaired && nowPlaying?.isActive == true
-    val canPrevious get() = !offline && !reconnecting && (hasPlayer || capabilities?.previousTrack != false)
-    val canNext get() = !offline && !reconnecting && (hasPlayer || capabilities?.nextTrack != false)
+    private val activePlayer get() = airplayPaired && !offline && !reconnecting &&
+        when (nowPlaying?.playbackState) {
+            PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.SEEKING -> true
+            else -> false
+        }
+
+    val canSeek get() = activePlayer && playhead != null && nowPlaying?.position != null
+    val canPrevious get() = canNavigate(Track.PREVIOUS)
+    val canNext get() = canNavigate(Track.NEXT)
+
+    fun companionSupports(track: Track) = when (track) {
+        Track.NEXT -> capabilities?.nextTrack == true
+        Track.PREVIOUS -> capabilities?.previousTrack == true
+    }
+
+    fun canNavigate(track: Track) = activePlayer && track !in rejectedTracks &&
+        (companionSupports(track) || nowPlaying?.navigation?.command(track) != null)
+
+    fun sameItem(other: NowPlaying?) = nowPlaying?.appName == other?.appName &&
+        nowPlaying?.itemId == other?.itemId && nowPlaying?.title == other?.title
 }
 
 /**
@@ -113,10 +130,11 @@ fun UiState.positionNow(nowMs: Long = SystemClock.elapsedRealtime()): Double? {
  */
 fun UiState.withNowPlaying(playing: NowPlaying?, nowMs: Long = SystemClock.elapsedRealtime()): UiState {
     if (playing == null) {
-        return copy(nowPlaying = null, artwork = null, playhead = null, playheadRate = 0.0)
+        return copy(nowPlaying = null, rejectedTracks = emptySet(), artwork = null, playhead = null, playheadRate = 0.0)
     }
     val updated = copy(
         nowPlaying = playing,
+        rejectedTracks = if (sameItem(playing)) rejectedTracks else emptySet(),
         artwork = artwork.takeIf { playing.artwork === nowPlaying?.artwork },
     )
     val rate = if (playing.playbackState == PlaybackState.PLAYING) playing.playbackRate else 0.0
@@ -235,19 +253,20 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val playing = state.nowPlaying?.takeIf { it.isActive }
+        val labels = playing?.mediaLabels()
         NotificationBridge.publish(
             NowPlayingSnapshot(
                 deviceName = device.name,
-                title = playing?.title,
-                artist = playing?.artist,
+                title = labels?.title,
+                artist = labels?.subtitle ?: playing?.appName,
                 album = playing?.album,
                 artwork = state.artwork,
                 canPrevious = playing != null && state.canPrevious,
                 canNext = playing != null && state.canNext,
                 rate = state.playheadRate.toFloat(),
                 playing = playing?.playbackState == PlaybackState.PLAYING,
-                position = state.positionNow(),
-                duration = playing?.position?.second,
+                position = state.positionNow()?.takeIf { state.canSeek },
+                duration = playing?.position?.second?.takeIf { state.canSeek },
                 volume = state.volume?.takeIf { state.capabilities?.volume == true },
             )
         )
@@ -1044,23 +1063,35 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun navigate(track: Track) = command(retry = false) {
         val current = state.value
-        val companion = if (track == Track.NEXT) current.capabilities?.nextTrack
-            else current.capabilities?.previousTrack
-        val session = link?.media
-        if (session != null && current.hasPlayer && companion != true) {
-            // A timeout is ambiguous. Never resend a skip to a second channel.
-            val result = session.navigate(track)
-            if (result != true && link?.media === session) {
-                val message = str(if (result == false) R.string.track_rejected else R.string.track_unconfirmed)
-                _state.update { it.copy(error = message) }
+        if (!current.canNavigate(track)) return@command
+        if (current.companionSupports(track)) {
+            if (track == Track.NEXT) nextTrack() else previousTrack()
+            return@command
+        }
+        // A timeout is ambiguous. Never resend a skip to a second channel.
+        val session = link?.media ?: return@command
+        val result = session.navigate(track)
+        if (result == true || link?.media !== session) return@command
+        if (result == false) {
+            _state.update {
+                if (link?.media === session && it.sameItem(current.nowPlaying))
+                    it.copy(rejectedTracks = it.rejectedTracks + track)
+                else it
             }
-        } else if (track == Track.NEXT) nextTrack() else previousTrack()
+        }
+        viewModelScope.launch {
+            if (link?.media === session && state.value.sameItem(current.nowPlaying)) {
+                val message = if (result == false) R.string.track_rejected else R.string.track_unconfirmed
+                Toast.makeText(getApplication<Application>(), message, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     /** Seek relative to the current position; negative rewinds. */
     fun skip(seconds: Double) {
+        if (!state.value.canSeek) return
         nudgePlayhead(seconds)
-        command { skipBy(seconds) }
+        command(retry = false) { skipBy(seconds) }
     }
 
     /**

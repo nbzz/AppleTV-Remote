@@ -51,6 +51,14 @@ class PlaybackRequestsTest {
         }
     }
 
+    @Test fun disabledTrackDoesNotReturnThroughAppDefaults() {
+        val previous = Protobuf.Builder().varint(1, 6).bool(2, false)
+        val player = Navigation.read(Protobuf.decode(Protobuf.Builder().message(1, previous).build()))
+        val controls = player.withDefaults(Navigation(next = 5, previous = 6))
+        assertEquals(5, controls.next)
+        assertNull(controls.previous)
+    }
+
     @Test fun rejectionOrMissingResultIsNotSuccess() {
         fun outcome(error: Long, status: Long): Boolean {
             val result = Protobuf.Builder().varint(1, error).varint(2, status)

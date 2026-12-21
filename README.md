@@ -32,8 +32,8 @@ Works with modern Apple TVs, where older DMAP-based remote apps no longer do.
   into
 - **Now playing** — title, artist, artwork and playback state in a card with a
   draggable scrubber, 10-second skips and previous/next track buttons.
-  The remote requests missing artwork directly from the Apple TV. If Companion
-  omits track control, the buttons can try the paired media session (MRP).
+  The remote requests missing artwork directly from the Apple TV. Each track
+  button appears only when Companion or the media session (MRP) advertises it.
   The video app determines whether track controls change episodes.
 - **Media notification** — track controls are also available to Android in
   the notification shade and on the lock screen. Android chooses which buttons to show.

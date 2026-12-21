@@ -5,19 +5,31 @@ import java.util.UUID
 /** MRP and Companion use different numbers for the same commands. */
 enum class Track(val code: Int) { NEXT(5), PREVIOUS(6) }
 
-data class Navigation(val next: Int? = null, val previous: Int? = null) {
+data class Navigation(
+    val next: Int? = null,
+    val previous: Int? = null,
+    private val disabled: Set<Int> = emptySet(),
+) {
     fun command(track: Track): Int? = if (track == Track.NEXT) next else previous
 
-    fun withDefaults(defaults: Navigation) =
-        Navigation(next ?: defaults.next, previous ?: defaults.previous)
+    // A per-player rejection takes precedence over the app's default command.
+    fun withDefaults(defaults: Navigation) = Navigation(
+        next ?: defaults.next?.takeUnless { it in disabled },
+        previous ?: defaults.previous?.takeUnless { it in disabled },
+    )
 
     companion object {
         fun read(supported: ProtoMessage): Navigation {
-            val enabled = supported.messages(1).filter { it.bool(2) == true }
-                .mapNotNull { it.varint(1)?.toInt() }
+            val commands = supported.messages(1).mapNotNull { entry ->
+                val code = entry.varint(1)?.toInt() ?: return@mapNotNull null
+                code to (entry.bool(2) == true)
+            }.toMap()
             // NextInContext and PreviousInContext are distinct from chapters and timed skips.
-            return Navigation(listOf(5, 34).firstOrNull { it in enabled },
-                listOf(6, 35).firstOrNull { it in enabled })
+            return Navigation(
+                listOf(Track.NEXT.code, 34).firstOrNull { commands[it] == true },
+                listOf(Track.PREVIOUS.code, 35).firstOrNull { commands[it] == true },
+                commands.filterValues { !it }.keys,
+            )
         }
     }
 }

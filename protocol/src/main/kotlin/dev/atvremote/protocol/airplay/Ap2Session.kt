@@ -58,12 +58,12 @@ class Ap2Session(
     var onMediaDiagnostic: ((String) -> Unit)? = null
 
     suspend fun navigate(track: Track): Boolean? {
+        val code = nowPlaying.navigation.command(track) ?: return null
         val channel = dataChannel ?: return null
         val id = UUID.randomUUID().toString()
         val reply = CompletableDeferred<Boolean>()
         replies[id] = reply
         return try {
-            val code = nowPlaying.navigation.command(track) ?: track.code
             channel.sendProtobuf(PlaybackRequests.navigate(id, code))
             withTimeoutOrNull(2500) { reply.await() }
         } finally {

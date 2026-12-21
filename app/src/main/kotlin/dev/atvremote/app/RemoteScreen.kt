@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -81,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
@@ -101,11 +103,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardActions
@@ -302,8 +306,10 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
 
             Spacer(Modifier.weight(1f))
             TransportRow(state, vm)
-            Spacer(Modifier.weight(1f))
-            VolumeRow(vm)
+            if (state.capabilities?.volume == true) {
+                Spacer(Modifier.weight(1f))
+                VolumeRow(vm)
+            }
             Spacer(Modifier.weight(1f))
         }
 
@@ -312,19 +318,12 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
     }
 }
 
-/**
- * The now-playing card, always visible while paired. Keeping it permanent
- * (playing or not) keeps the pad's size — and with it the tap-vs-swipe
- * geometry — identical in every state, which the gesture classifier relies
- * on. When nothing plays the card simply says so.
- */
 @Composable
 private fun NowPlayingSection(
     device: AppleTvDevice,
     state: UiState,
     vm: RemoteViewModel,
 ) {
-    Spacer(Modifier.height(12.dp))
     if (state.airplayPaired) NowPlayingCard(state, state.nowPlaying ?: NowPlaying(), vm)
     else EnableNowPlaying(device, state, vm)
 }
@@ -622,69 +621,37 @@ private fun TextEntry(state: UiState, vm: RemoteViewModel) {
     }
 }
 
-/**
- * Now-playing card, modelled on the iOS Control Centre widget: artwork and
- * track on top, followed by a scrubber and transport controls.
- * The view model shares the decoded cover with the notification.
- */
 @Composable
 private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewModel) {
-    val artwork = state.artwork
-
-    // The device reports a position now and then, so the card runs the clock
-    // itself in between; the anchor it extrapolates from lives in the state.
-    var position by remember { mutableStateOf(state.positionNow()) }
-    LaunchedEffect(state.playhead, state.playheadAt, state.playheadRate, playing.duration) {
-        position = state.positionNow()
-        while (state.playheadRate > 0) {
-            delay(500)
-            position = state.positionNow()
-        }
-    }
-
+    val labels = remember(playing.title, playing.artist) { playing.mediaLabels() }
+    val colors = MaterialTheme.colorScheme
+    val hasTracks = state.canPrevious || state.canNext
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            // Fixed height: the card must occupy the same space whether it is
-            // empty or full — the pad's touch geometry depends on it.
-            .height(188.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(14.dp),
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(colors.surface)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                Modifier.size(if (playing.isActive) 76.dp else 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                if (artwork != null) {
+                if (state.artwork != null) {
                     Image(
-                        bitmap = artwork.asImageBitmap(),
+                        bitmap = state.artwork.asImageBitmap(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    Icon(
-                        Icons.Default.MusicNote,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Icon(Icons.Default.MusicNote, contentDescription = null, tint = colors.onSurfaceVariant)
                 }
             }
-
-            Spacer(Modifier.width(12.dp))
-
-            Column(Modifier.weight(1f)) {
-                // The app is the source line. Playing and paused are already
-                // obvious from the transport glyph, so only the states that
-                // are not are worth spelling out.
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 val stateLabel = when (playing.playbackState) {
                     PlaybackState.SEEKING -> stringResource(R.string.state_seeking)
                     PlaybackState.STOPPED -> stringResource(R.string.state_stopped)
@@ -694,67 +661,52 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
                 val caption = listOfNotNull(playing.appName, stateLabel).joinToString(" · ")
                 if (caption.isNotBlank()) {
                     Text(
-                        caption,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        caption, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(
-                    playing.title ?: stringResource(R.string.nothing_playing),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    labels.title ?: stringResource(R.string.nothing_playing),
+                    fontSize = if (playing.isActive) 18.sp else 15.sp,
+                    lineHeight = 23.sp, fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                playing.artist?.takeIf { it.isNotBlank() }?.let {
+                labels.subtitle?.let {
                     Text(
-                        it,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        it, fontSize = 13.sp, lineHeight = 18.sp,
+                        color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
         }
 
-        val elapsed = position
-        val duration = playing.position?.second
-        if (elapsed != null && duration != null) {
-            Spacer(Modifier.height(12.dp))
-            Scrubber(elapsed, duration) { vm.seekTo(it) }
-        }
-
-        // Transport stays available while paused: skipping about is as useful
-        // then as it is during playback. The play/pause button itself lives in
-        // the bottom transport row, so it is not repeated here.
-        val seekable = playing.playbackState in setOf(
-            PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.SEEKING,
-        )
-        if (seekable) {
-            Spacer(Modifier.height(6.dp))
+        // One row for a typical video. Keep a full-width seek bar when the
+        // player also offers track controls, even on narrow phones.
+        if (state.canSeek || hasTracks) {
+            Spacer(Modifier.height(8.dp))
+            if (hasTracks && state.canSeek) PlaybackProgress(state, vm, Modifier.fillMaxWidth())
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TransportButton(
-                    Icons.Default.SkipPrevious, stringResource(R.string.previous_track),
-                    30.dp, enabled = state.canPrevious, onClick = vm::skipToPrevious,
-                )
-                TransportButton(Icons.Default.Replay10, stringResource(R.string.skip_back), 30.dp) {
-                    vm.skip(-SKIP_SECONDS)
+                if (state.canPrevious) {
+                    TransportButton(Icons.Default.SkipPrevious, stringResource(R.string.previous_track), vm::skipToPrevious)
                 }
-                TransportButton(Icons.Default.Forward10, stringResource(R.string.skip_forward), 30.dp) {
-                    vm.skip(SKIP_SECONDS)
+                if (state.canSeek) {
+                    TransportButton(Icons.Default.Replay10, stringResource(R.string.skip_back)) {
+                        vm.skip(-SKIP_SECONDS)
+                    }
+                    if (!hasTracks) {
+                        PlaybackProgress(state, vm, Modifier.weight(1f).padding(horizontal = 12.dp))
+                    }
+                    TransportButton(Icons.Default.Forward10, stringResource(R.string.skip_forward)) {
+                        vm.skip(SKIP_SECONDS)
+                    }
                 }
-                TransportButton(
-                    Icons.Default.SkipNext, stringResource(R.string.next_track),
-                    30.dp, enabled = state.canNext, onClick = vm::skipToNext,
-                )
+                if (state.canNext) {
+                    TransportButton(Icons.Default.SkipNext, stringResource(R.string.next_track), vm::skipToNext)
+                }
             }
         }
     }
@@ -762,76 +714,72 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
 
 private const val SKIP_SECONDS = 10.0
 
-/**
- * Playhead with elapsed and remaining times.
- *
- * Dragging only moves the local fill; the seek is sent on release, because
- * every intermediate position would otherwise become its own network command.
- */
+/** Tick only this row. A drag updates the preview and sends one command on release. */
 @Composable
-private fun Scrubber(position: Double, duration: Double, onSeek: (Double) -> Unit) {
-    var scrubbing by remember { mutableStateOf<Float?>(null) }
-    val fraction = scrubbing ?: (position / duration).toFloat().coerceIn(0f, 1f)
-    val shown = fraction * duration
-
-    val trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-    val fillColor = MaterialTheme.colorScheme.onSurface
-
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                formatTime(shown),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                "-${formatTime(duration - shown)}",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+private fun PlaybackProgress(state: UiState, vm: RemoteViewModel, modifier: Modifier) {
+    val playing = state.nowPlaying ?: return
+    val duration = playing.position?.second ?: return
+    var position by remember(state.playhead, state.playheadAt, state.playheadRate, duration) {
+        mutableStateOf(state.positionNow())
+    }
+    LaunchedEffect(state.playhead, state.playheadAt, state.playheadRate, duration) {
+        while (state.playheadRate > 0) {
+            delay(500)
+            position = state.positionNow()
         }
+    }
 
-        Spacer(Modifier.height(4.dp))
+    var scrubbing by remember(playing.itemId, playing.title, duration) { mutableStateOf<Float?>(null) }
+    val elapsed = position ?: return
+    val fraction = scrubbing ?: (elapsed / duration).toFloat().coerceIn(0f, 1f)
+    val shown = scrubbing?.let { it * duration } ?: elapsed
+    val colors = MaterialTheme.colorScheme
+    val trackColor = colors.onSurface.copy(alpha = 0.14f)
+    val fillColor = colors.onSurface
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(20.dp)
-                .pointerInput(duration) {
-                    detectTapGestures { offset ->
-                        onSeek((offset.x / size.width).coerceIn(0f, 1f) * duration)
-                    }
-                }
-                .pointerInput(duration) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { scrubbing = (it.x / size.width).coerceIn(0f, 1f) },
-                        onDragEnd = {
-                            scrubbing?.let { onSeek(it * duration) }
-                            scrubbing = null
-                        },
-                        onDragCancel = { scrubbing = null },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            scrubbing = (change.position.x / size.width).coerceIn(0f, 1f)
-                        },
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(Modifier.fillMaxWidth().height(4.dp)) {
-                val radius = CornerRadius(size.height / 2)
-                drawRoundRect(color = trackColor, cornerRadius = radius)
-                if (fraction > 0f) {
-                    drawRoundRect(
-                        color = fillColor,
-                        size = Size(size.width * fraction, size.height),
-                        cornerRadius = radius,
-                    )
+    Column(
+        modifier.heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                setProgress { value ->
+                    vm.seekTo(value.coerceIn(0f, 1f) * duration)
+                    true
                 }
             }
+            .pointerInput(playing.itemId, playing.title, duration) {
+                detectTapGestures {
+                    vm.seekTo((it.x / size.width).coerceIn(0f, 1f) * duration)
+                }
+            }
+            .pointerInput(playing.itemId, playing.title, duration) {
+                detectHorizontalDragGestures(
+                    onDragStart = { scrubbing = (it.x / size.width).coerceIn(0f, 1f) },
+                    onDragEnd = {
+                        scrubbing?.let { vm.seekTo(it * duration) }
+                        scrubbing = null
+                    },
+                    onDragCancel = { scrubbing = null },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        scrubbing = (change.position.x / size.width).coerceIn(0f, 1f)
+                    },
+                )
+            },
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+            val radius = CornerRadius(size.height / 2)
+            drawRoundRect(color = trackColor, cornerRadius = radius)
+            drawRoundRect(color = fillColor, size = Size(size.width * fraction, size.height), cornerRadius = radius)
+            drawCircle(
+                color = fillColor, radius = (if (scrubbing == null) 5.dp else 7.dp).toPx(),
+                center = Offset(size.width * fraction, size.height / 2),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatTime(shown), fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
+            Text("-${formatTime(duration - shown)}", fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
         }
     }
 }
@@ -844,23 +792,15 @@ private fun formatTime(seconds: Double): String {
 }
 
 @Composable
-private fun TransportButton(
-    icon: ImageVector,
-    description: String,
-    size: Dp,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Icon(
-        icon,
-        contentDescription = description,
-        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
-        modifier = Modifier
-            .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(10.dp)
-            .size(size),
-    )
+private fun TransportButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(48.dp).clip(CircleShape)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = description, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(26.dp))
+    }
 }
 
 @Composable
