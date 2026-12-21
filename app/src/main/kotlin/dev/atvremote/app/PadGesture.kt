@@ -108,32 +108,59 @@ internal class PadContact(width: Float, height: Float, x: Float, y: Float) {
 }
 
 /**
- * One physical drag maps to one virtual contact. Map positions directly so
- * changing speed, reversing direction or circling cannot accumulate drift.
+ * Bound the motion sent during a drag. Consume excess travel right away:
+ * a stationary finger must never have a backlog, and the first reverse
+ * sample must move back, even after a very fast swipe.
  */
+private class PadAxis(private val origin: Float, private val gain: Float) {
+    private var previous = 0f
+    private var offset = 0f
+
+    fun position(delta: Float, limit: Float): Int {
+        val input = delta.coerceIn(-origin, 1000f - origin) * gain
+        val step = input - previous
+        if (step != 0f) {
+            // Retrace the shortened excursion proportionally on the way
+            // back, so a normal loop still closes around its starting point.
+            val returning = previous * input >= 0f && abs(input) < abs(previous)
+            val wanted = when {
+                returning -> offset * (input / previous) - offset
+                previous * input < 0f -> input - offset
+                else -> step
+            }
+            val movement = if (wanted * step > 0f) wanted.coerceIn(-limit, limit) else 0f
+            offset = (offset + movement).coerceIn(-origin, 1000f - origin)
+            previous = input
+        }
+        return (origin + offset).roundToInt()
+    }
+}
+
+/** One physical drag maps to one virtual contact. */
 private class PadSurface(
     private val pad: PadContact,
-    private val sensitivity: Float,
+    sensitivity: Float,
     private val send: (PadAction) -> Unit,
 ) {
     private lateinit var last: PadAction.Touch
     private var pending: PadAction.Touch? = null
+    private var lastInputMs = 0L
+    // Keep the whole physical pad usable even at the top of the slider.
+    private val gain = if (sensitivity <= 1f) .60f * sensitivity else .60f + .40f * (sensitivity - 1f)
+    private val unitsPerMs = 1.4f * sensitivity.coerceAtMost(1f)
+    private val horizontal = PadAxis(pad.originX, gain)
+    private val vertical = PadAxis(pad.originY, gain)
 
-    private fun coordinate(origin: Float, delta: Float): Int {
-        val travel = delta * pad.scale
-        val room = if (travel > 0) 1000f - origin else origin
-        if (room <= 0f || travel == 0f) return origin.roundToInt().coerceIn(0, 1000)
-        // At 100% this is linear. Above 100% taper the gain towards the
-        // boundary, leaving space for corrections even at high sensitivity.
-        val fraction = (abs(travel) / room).coerceAtMost(1f)
-        val gain = sensitivity / (1f + (sensitivity - 1f).coerceAtLeast(0f) * fraction)
-        val distance = min(abs(travel), room) * gain
-        return (origin + if (travel > 0) distance else -distance).roundToInt().coerceIn(0, 1000)
+    private fun sample(x: Float, y: Float, phase: TouchPhase, time: Long): PadAction.Touch {
+        // A late frame or a pause does not buy a burst of extra motion.
+        val elapsed = (time - lastInputMs).coerceIn(1L, 30L)
+        val limit = if (phase == TouchPhase.PRESS) 1000f else elapsed * unitsPerMs
+        lastInputMs = time
+        return PadAction.Touch(
+            horizontal.position(x * pad.scale, limit), vertical.position(y * pad.scale, limit),
+            phase, time,
+        )
     }
-
-    private fun sample(x: Float, y: Float, phase: TouchPhase, time: Long) = PadAction.Touch(
-        coordinate(pad.originX, x), coordinate(pad.originY, y), phase, time,
-    )
 
     fun begin(x: Float, y: Float, time: Long) = emit(sample(x, y, TouchPhase.PRESS, time))
 

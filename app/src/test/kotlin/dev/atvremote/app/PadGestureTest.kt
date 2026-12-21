@@ -101,7 +101,7 @@ class PadGestureTest {
         g.move(41f, 0f, 100)
         g.finish(100)
         val samples = touches()
-        assertTrue(samples.last().x - samples.first().x in 30..90)
+        assertTrue(samples.last().x - samples.first().x in 15..32)
         assertTrue(samples.first().timeMs > 0)
     }
 
@@ -222,7 +222,7 @@ class PadGestureTest {
                 val stream = touches()
                 assertEquals(1, stream.count { it.phase == PRESS })
                 assertEquals(1001L, stream.last().timeMs)
-                val travel = (1000 * speed.coerceAtMost(1f)).toInt()
+                val travel = (600 * speed).toInt().coerceAtMost(1000)
                 assertEquals(x * travel, stream.last().x - stream.first().x)
                 assertEquals(y * travel, stream.last().y - stream.first().y)
                 for ((a, b) in stream.zipWithNext().filter { it.second.phase == HOLD }) {
@@ -234,13 +234,13 @@ class PadGestureTest {
 
     @Test fun rectangularPadKeepsBothAxesAtSameScale() {
         val g = start(contact = PadContact(400f, 200f, 200f, 100f))
-        g.move(80f, 0f, 100)
-        g.move(0f, 80f, 200)
-        g.move(-80f, 0f, 300)
-        g.move(0f, -80f, 400)
+        for (i in 1..10) g.move(8f * i, 0f, i * 10L)
+        for (i in 1..10) g.move(80 - 8f * i, 8f * i, 100 + i * 10L)
+        for (i in 1..10) g.move(-8f * i, 80 - 8f * i, 200 + i * 10L)
+        for (i in 1..10) g.move(-80 + 8f * i, -8f * i, 300 + i * 10L)
         g.finish(410)
-        assertEquals(listOf(700 to 500, 500 to 700, 300 to 500, 500 to 300),
-            touches().filter { it.phase == HOLD }.map { it.x to it.y })
+        assertEquals(listOf(620 to 500, 500 to 620, 380 to 500, 500 to 380),
+            touches().filter { it.phase == HOLD && it.timeMs % 100 == 0L }.map { it.x to it.y })
     }
 
     @Test fun rapidDirectionChangeKeepsTheCorner() {
@@ -249,8 +249,12 @@ class PadGestureTest {
         g.move(42f, 0f, 33)
         g.move(42f, 12f, 36)
         g.finish(37)
-        assertEquals(listOf(600 to 500, 640 to 500, 640 to 540),
-            touches().filter { it.phase == HOLD }.map { it.x to it.y })
+        val points = touches().filter { it.phase == HOLD }
+        assertEquals(3, points.size)
+        assertTrue(points[1].x > points[0].x)
+        assertEquals(points[0].y, points[1].y)
+        assertEquals(points[1].x, points[2].x)
+        assertTrue(points[2].y > points[1].y)
     }
 
     @Test fun refreshRateDoesNotChangeSteadyDragTravelSignificantly() {
@@ -270,14 +274,45 @@ class PadGestureTest {
 
     @Test fun movingOutsideThePadAndBackDoesNotWrapOrAddDelay() {
         val g = start()
-        g.move(150f, 0f, 140)
-        g.move(190f, 0f, 175)
-        g.move(120f, 0f, 240)
-        g.move(0f, 0f, 300)
-        g.finish(301)
+        for (i in 1..19) g.move(10f * i, 0f, 20L * i)
+        for (i in 1..19) g.move(190 - 10f * i, 0f, 380L + 20L * i)
+        g.finish(761)
         val stream = touches()
-        assertEquals(listOf(500, 1000, 900, 500, 500), stream.map { it.x })
-        assertEquals(301L, stream.last().timeMs)
+        assertEquals(800, stream.maxOf { it.x })
+        assertEquals(500, stream.minOf { it.x })
+        assertEquals(500, stream.last().x)
+        assertEquals(761L, stream.last().timeMs)
+        assertEquals(1, stream.count { it.phase == PRESS })
+    }
+
+    @Test fun horizontalBurstIsLimitedWhileFingerIsStillDown() {
+        for (direction in listOf(-1, 1)) {
+            for (sensitivity in listOf(.5f, 1f, 2f)) {
+                sent.clear()
+                val g = start(settings = PadSettings(sensitivity))
+                g.move(direction * 48f, 0f, 8)
+                g.move(direction * 80f, 0f, 16)
+                g.move(direction * 120f, 0f, 24)
+                val moving = sent.map { it as Touch }
+                assertTrue(moving.none { it.phase == RELEASE })
+                assertTrue(moving.zipWithNext().all { (a, b) -> (b.x - a.x) * direction in 1..12 })
+                val stopped = moving.last()
+                g.move(direction * 120f, 0f, 150)
+                assertEquals(stopped, sent.last())
+                g.move(direction * 105f, 0f, 166)
+                assertTrue(((sent.last() as Touch).x - stopped.x) * direction < 0)
+                g.finish(180)
+                touches()
+            }
+        }
+    }
+
+    @Test fun aDelayedFirstFrameCannotJumpAcrossThePad() {
+        val g = start()
+        g.move(135f, 0f, 180)
+        assertTrue((sent.last() as Touch).x in 501..542)
+        g.finish(200)
+        assertEquals(1, touches().count { it.phase == PRESS })
     }
 
     @Test fun highRefreshSamplesKeepLastPositionAndInputTime() {

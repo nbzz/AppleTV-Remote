@@ -880,6 +880,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private class PadRoute(val owner: Link, val offset: Long) {
         var target: AppleTvRemote? = null
         var started = false
+        var lastTouchSentAt: Long? = null
     }
     private data class PadEvent(val route: PadRoute, val action: PadAction)
 
@@ -908,8 +909,19 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                         is PadAction.Down -> target.buttonDown(action.key)
                         is PadAction.Up -> target.buttonUp(action.key)
                         is PadAction.Touch -> {
+                            // PRESS and the first movement become available together
+                            // when the drag wins. Avoid a burst on the wire as well
+                            // as bounding the speed in the sample timestamps.
+                            if (action.phase == TouchPhase.HOLD) {
+                                route.lastTouchSentAt?.let { sentAt ->
+                                    val wait = 6L - (SystemClock.uptimeMillis() - sentAt)
+                                    if (wait > 0) delay(wait)
+                                }
+                            }
+                            if (target !== remote || link !== owner) continue
                             val sample = route.offset + action.timeMs * 1_000_000
                             target.touch(action.x, action.y, action.phase, sample)
+                            route.lastTouchSentAt = SystemClock.uptimeMillis()
                         }
                     }
                 } catch (e: Exception) {
