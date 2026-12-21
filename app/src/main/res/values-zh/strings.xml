@@ -2,6 +2,7 @@
 <resources>
     <!-- 设备列表 -->
     <string name="app_name">Apple TV 遥控器</string>
+    <string name="disclaimer">本应用与 Apple Inc. 无关联。Apple TV 和 AirPlay 是 Apple Inc. 的商标。</string>
     <string name="devices_subtitle">网络中的设备</string>
     <string name="device_paired">已配对</string>
     <string name="device_pair">配对</string>

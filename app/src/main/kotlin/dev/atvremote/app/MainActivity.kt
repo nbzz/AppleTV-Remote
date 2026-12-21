@@ -88,19 +88,18 @@ class MainActivity : ComponentActivity() {
      * volume keys drive the TV's volume instead of the phone's. Key repeats
      * arrive as further ACTION_DOWNs, so holding a key steps continuously.
      */
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
-            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-        ) {
-            if (vm.handlesVolumeKeys()) {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    vm.onVolumeKey(event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)
-                }
-                return true
-            }
-        }
-        return super.dispatchKeyEvent(event)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!routesVolume(keyCode)) return super.onKeyDown(keyCode, event)
+        vm.onVolumeKey(keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+        return true
     }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        routesVolume(keyCode) || super.onKeyUp(keyCode, event)
+
+    private fun routesVolume(keyCode: Int): Boolean =
+        (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            vm.handlesVolumeKeys()
 
     /**
      * Without this the now-playing notification is posted and silently
