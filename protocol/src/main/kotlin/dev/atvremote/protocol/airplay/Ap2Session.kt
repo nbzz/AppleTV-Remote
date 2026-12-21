@@ -2,7 +2,7 @@ package dev.atvremote.protocol.airplay
 
 import dev.atvremote.protocol.Log
 import dev.atvremote.protocol.hap.Credentials
-import dev.atvremote.protocol.mrp.ArtworkKey
+import dev.atvremote.protocol.mrp.QueueKey
 import dev.atvremote.protocol.mrp.Navigation
 import dev.atvremote.protocol.mrp.PlaybackRequests
 import dev.atvremote.protocol.mrp.Track
@@ -52,11 +52,11 @@ class Ap2Session(
     private val locations = mutableMapOf<String, Int>()
     private val commands = mutableMapOf<String, Navigation>()
     private val defaults = mutableMapOf<String, Navigation>()
-    private val covers = ArtworkRequests(scope) { id, key ->
+    private val queueRequests = QueueRequests(scope) { id, key, artwork ->
         try {
-            dataChannel?.sendProtobuf(PlaybackRequests.artwork(id, key.index))
+            dataChannel?.sendProtobuf(PlaybackRequests.queueItem(id, key.index, artwork))
         } catch (e: Exception) {
-            onMediaDiagnostic?.invoke("cover request failed")
+            onMediaDiagnostic?.invoke("queue request failed")
         }
     }
     private val replies = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
@@ -213,15 +213,17 @@ class Ap2Session(
             replies.remove(id)?.complete(PlaybackRequests.success(message))
             return
         }
-        if (id != null && id.startsWith("cover-")) {
-            val key = covers.match(id) ?: return
-            val state = message.message(Mrp.EXT_SET_STATE)
-            val bytes = state?.let { key.extract(it) }
-            onMediaDiagnostic?.invoke("queue reply type=$type error=${message.varint(4)} cover=${bytes?.size}")
-            if (bytes != null && nowPlaying.artwork == null) {
-                val entry = clients[key.bundle] ?: return
-                clients[key.bundle] = entry.copy(artwork = bytes)
-                publish(clients.getValue(key.bundle), key.bundle)
+        if (id != null && id.startsWith("queue-")) {
+            val key = queueRequests.match(id) ?: return
+            val state = message.message(Mrp.EXT_SET_STATE) ?: return
+            val item = key.matchItem(state) ?: return
+            val entry = clients[key.bundle] ?: return
+            val updated = entry.fillFromQueue(item, state.message(Mrp.STATE_NOW_PLAYING_INFO))
+            onMediaDiagnostic?.invoke("queue fields=${item.message(Mrp.CI_METADATA)?.fields?.keys?.sorted()} " +
+                "cover=${updated.artwork?.size} timing=${updated.position != null}")
+            if (updated != entry) {
+                clients[key.bundle] = updated
+                publish(updated, key.bundle)
             }
             return
         }
@@ -323,8 +325,10 @@ class Ap2Session(
     private fun publish(entry: NowPlaying, bundle: String) {
         val navigation = (commands[bundle] ?: Navigation()).withDefaults(defaults[bundle] ?: Navigation())
         val state = entry.copy(navigation = navigation)
-        val key = ArtworkKey(bundle, locations[bundle] ?: 0, state.itemId, state.title)
-        if (covers.update(key, hasImage = state.artwork != null)) {
+        val key = QueueKey(bundle, locations[bundle] ?: 0, state.itemId, state.title)
+        val missingTiming = state.position == null && state.playbackState in
+            listOf(PlaybackState.PLAYING, PlaybackState.PAUSED) && !state.title.isNullOrBlank()
+        if (queueRequests.update(key, hasImage = state.artwork != null, missingTiming = missingTiming)) {
             onMediaDiagnostic?.invoke("active=$bundle navigation=$navigation inline=${state.artwork?.size}")
         }
         if (state == nowPlaying) return
@@ -338,7 +342,7 @@ class Ap2Session(
         onMediaDiagnostic = null
         replies.values.forEach { it.complete(false) }
         replies.clear()
-        covers.close()
+        queueRequests.close()
         feedbackJob?.cancel()
         dataChannel?.close()
         eventChannel?.close()

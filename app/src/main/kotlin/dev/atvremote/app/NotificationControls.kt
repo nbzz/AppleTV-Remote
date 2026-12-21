@@ -2,6 +2,7 @@ package dev.atvremote.app
 
 import dev.atvremote.protocol.companion.RtiSession
 import dev.atvremote.protocol.mrp.PlaybackState
+import kotlin.math.roundToInt
 
 /** Shared by notification actions and MediaSession custom actions. */
 enum class MediaButton(val icon: Int, val label: Int, val command: RemoteCommand) {
@@ -31,6 +32,17 @@ internal fun RemoteCommand.seekDelta(position: Double, duration: Double): Double
     return (target.coerceIn(0.0, duration) - position).takeUnless { it == 0.0 }
 }
 
+internal fun relativeSeconds(fraction: Float): Int =
+    ((fraction.coerceIn(0f, 1f) - 0.5f) * 120f).roundToInt()
+
+internal fun UiState.skipDelta(command: RemoteCommand, nowMs: Long): Double? {
+    if (!canSeek) return (command as? RemoteCommand.Skip)?.seconds?.takeIf { canSkip(it) }
+    return command.seekDelta(positionNow(nowMs) ?: return null, currentMedia?.position?.second ?: return null)
+}
+
+private fun UiState.canSkip(seconds: Double) = seconds.isFinite() &&
+    ((seconds < 0 && canRewind) || (seconds > 0 && canForward))
+
 /** Check again after the TV has replied to the text session refresh. */
 internal fun UiState.acceptsField(session: RtiSession, token: Long): Boolean =
     screen is Screen.Remote && !offline && !reconnecting && fieldToken == token &&
@@ -47,7 +59,7 @@ internal fun UiState.accepts(command: RemoteCommand, token: Long): Boolean {
     return when (command) {
         RemoteCommand.Next -> canNext
         RemoteCommand.Previous -> canPrevious
-        is RemoteCommand.Skip -> canSeek && command.seconds.isFinite()
+        is RemoteCommand.Skip -> canSkip(command.seconds)
         is RemoteCommand.SeekTo -> canSeek && command.seconds.isFinite()
         is RemoteCommand.SetVolume -> capabilities?.volume == true && command.level in 0.0..1.0
         is RemoteCommand.AdjustVolume -> capabilities?.volume == true &&

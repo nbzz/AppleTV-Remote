@@ -642,8 +642,7 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
     val labels = remember(playing.title, playing.artist) { playing.mediaLabels() }
     val colors = MaterialTheme.colorScheme
     val artwork = state.artwork?.takeIf { playing.isActive }
-    val buttonCount = (if (state.canSeek) 2 else 0) +
-        (if (state.canPrevious) 1 else 0) + (if (state.canNext) 1 else 0)
+    val buttonCount = listOf(state.canRewind, state.canForward, state.canPrevious, state.canNext).count { it }
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(
         Modifier.fillMaxWidth()
@@ -724,7 +723,7 @@ private fun MediaHeading(playing: NowPlaying, labels: MediaLabels, modifier: Mod
 
 @Composable
 private fun PlaybackControls(state: UiState, vm: RemoteViewModel) {
-    if (state.canSeek) {
+    if (state.canRewind && state.canForward) {
         PlaybackProgress(state, vm, Modifier.fillMaxWidth().padding(horizontal = mediaControlInset))
     } else {
         Spacer(Modifier.height(6.dp))
@@ -734,8 +733,10 @@ private fun PlaybackControls(state: UiState, vm: RemoteViewModel) {
         if (state.canPrevious) {
             TransportButton(Icons.Default.SkipPrevious, stringResource(R.string.previous_track)) { send(MediaButton.PREVIOUS) }
         }
-        if (state.canSeek) {
+        if (state.canRewind) {
             TransportButton(Icons.Default.Replay10, stringResource(R.string.skip_back)) { send(MediaButton.REWIND) }
+        }
+        if (state.canForward) {
             TransportButton(Icons.Default.Forward10, stringResource(R.string.skip_forward)) { send(MediaButton.FORWARD) }
         }
         if (state.canNext) {
@@ -747,23 +748,27 @@ private fun PlaybackControls(state: UiState, vm: RemoteViewModel) {
 /** Tick only this row. A drag updates the preview and sends one command on release. */
 @Composable
 private fun PlaybackProgress(state: UiState, vm: RemoteViewModel, modifier: Modifier) {
-    val playing = state.currentMedia ?: return
-    val duration = playing.position?.second ?: return
+    // Without duration there is no honest percentage to show. Keep a labelled
+    // spring-centred relative control until the TV supplies a timeline.
+    val duration = state.currentMedia?.position?.second?.takeIf { state.canSeek }
     var position by remember(state.mediaToken, state.playhead, state.playheadAt, state.playheadRate, duration) {
         mutableStateOf(state.positionNow())
     }
     LaunchedEffect(state.mediaToken, state.playhead, state.playheadAt, state.playheadRate, duration) {
-        while (state.playheadRate > 0) {
+        while (duration != null && state.playheadRate > 0) {
             delay(500)
             position = state.positionNow()
         }
     }
 
-    fun seekTo(seconds: Double) = vm.handleRemoteCommand(RemoteCommand.SeekTo(seconds), state.mediaToken)
+    fun commit(fraction: Float) {
+        val command = if (duration == null) RemoteCommand.Skip(relativeSeconds(fraction).toDouble())
+            else RemoteCommand.SeekTo(fraction.coerceIn(0f, 1f) * duration)
+        vm.handleRemoteCommand(command, state.mediaToken)
+    }
     var scrubbing by remember(state.mediaToken, duration) { mutableStateOf<Float?>(null) }
-    val elapsed = position ?: return
-    val fraction = scrubbing ?: (elapsed / duration).toFloat().coerceIn(0f, 1f)
-    val shown = scrubbing?.let { it * duration } ?: elapsed
+    val fraction = scrubbing ?: if (duration == null) 0.5f
+        else ((position ?: return) / duration).toFloat().coerceIn(0f, 1f)
     val colors = MaterialTheme.colorScheme
     val trackColor = colors.onSurface.copy(alpha = 0.14f)
     val fillColor = colors.onSurface
@@ -771,22 +776,24 @@ private fun PlaybackProgress(state: UiState, vm: RemoteViewModel, modifier: Modi
     Column(
         modifier.heightIn(min = 48.dp)
             .semantics(mergeDescendants = true) {
-                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                progressBarRangeInfo = if (duration == null)
+                    ProgressBarRangeInfo(relativeSeconds(fraction).toFloat(), -60f..60f)
+                else ProgressBarRangeInfo(fraction, 0f..1f)
                 setProgress { value ->
-                    seekTo(value.coerceIn(0f, 1f) * duration)
+                    commit(if (duration == null) value / 120f + 0.5f else value)
                     true
                 }
             }
             .pointerInput(state.mediaToken, duration) {
                 detectTapGestures {
-                    seekTo((it.x / size.width).coerceIn(0f, 1f) * duration)
+                    commit(it.x / size.width)
                 }
             }
             .pointerInput(state.mediaToken, duration) {
                 detectHorizontalDragGestures(
                     onDragStart = { scrubbing = (it.x / size.width).coerceIn(0f, 1f) },
                     onDragEnd = {
-                        scrubbing?.let { seekTo(it * duration) }
+                        scrubbing?.let { commit(it) }
                         scrubbing = null
                     },
                     onDragCancel = { scrubbing = null },
@@ -801,7 +808,11 @@ private fun PlaybackProgress(state: UiState, vm: RemoteViewModel, modifier: Modi
         Canvas(Modifier.fillMaxWidth().height(4.dp)) {
             val radius = CornerRadius(size.height / 2)
             drawRoundRect(color = trackColor, cornerRadius = radius)
-            drawRoundRect(color = fillColor, size = Size(size.width * fraction, size.height), cornerRadius = radius)
+            val origin = if (duration == null) 0.5f else 0f
+            drawRoundRect(
+                color = fillColor, topLeft = Offset(size.width * minOf(origin, fraction), 0f),
+                size = Size(size.width * kotlin.math.abs(fraction - origin), size.height), cornerRadius = radius,
+            )
             drawCircle(
                 color = fillColor, radius = (if (scrubbing == null) 5.dp else 7.dp).toPx(),
                 center = Offset(size.width * fraction, size.height / 2),
@@ -809,8 +820,20 @@ private fun PlaybackProgress(state: UiState, vm: RemoteViewModel, modifier: Modi
         }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatTime(shown), fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
-            Text("-${formatTime(duration - shown)}", fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
+            @Composable
+            fun label(value: String) {
+                Text(value, fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
+            }
+            if (duration == null) {
+                label(stringResource(R.string.relative_seconds, -60))
+                label(if (scrubbing == null) stringResource(R.string.relative_seek)
+                    else stringResource(R.string.relative_seconds, relativeSeconds(fraction)))
+                label(stringResource(R.string.relative_seconds, 60))
+            } else {
+                val shown = scrubbing?.let { it * duration } ?: position ?: return@Row
+                label(formatTime(shown))
+                label("-" + formatTime(duration - shown))
+            }
         }
     }
 }

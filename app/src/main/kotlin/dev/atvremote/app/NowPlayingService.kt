@@ -143,10 +143,9 @@ class NowPlayingService : Service() {
         // Both halves are needed: seeking is relative to the current playhead,
         // so advertising it without one gives the shade a scrubber whose every
         // drag is silently discarded.
-        if (snapshot.canSeek) {
-            actions = actions or PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_REWIND or
-                PlaybackState.ACTION_FAST_FORWARD
-        }
+        if (snapshot.canSeek) actions = actions or PlaybackState.ACTION_SEEK_TO
+        if (snapshot.canRewind) actions = actions or PlaybackState.ACTION_REWIND
+        if (snapshot.canForward) actions = actions or PlaybackState.ACTION_FAST_FORWARD
 
         val playback = PlaybackState.Builder()
             .setActions(actions)

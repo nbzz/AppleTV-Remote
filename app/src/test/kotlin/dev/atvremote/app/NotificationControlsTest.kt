@@ -77,6 +77,38 @@ class NotificationControlsTest {
         assertEquals(FORWARD, video.copy(canPrevious = true).timedButtons.first())
     }
 
+    @Test fun infuseEpisodeWithNoTimelineRetainsOnlyAdvertisedRelativeControls() {
+        val next = state.withNowPlaying(
+            episode.copy(itemId = "13", duration = null, elapsedTime = null), 2000
+        ).copy(capabilities = MediaCapabilities(skipBackward = true, skipForward = true))
+        assertFalse(next.canSeek)
+        assertFalse(next.accepts(RemoteCommand.SeekTo(30.0), next.mediaToken))
+        assertTrue(next.accepts(REWIND.command, next.mediaToken))
+        assertTrue(next.accepts(FORWARD.command, next.mediaToken))
+        assertFalse(next.accepts(REWIND.command, state.mediaToken))
+        assertEquals(-10.0, next.skipDelta(REWIND.command, 2200))
+        assertEquals(10.0, next.skipDelta(FORWARD.command, 2200))
+        assertNull(next.skipDelta(RemoteCommand.SeekTo(60.0), 2200))
+        assertFalse(next.copy(offline = true).canForward)
+        assertFalse(next.copy(capabilities = MediaCapabilities(skipForward = true)).canRewind)
+        val item = video.copy(duration = null, position = null, supportsRewind = true, supportsForward = true)
+        assertFalse(item.canSeek)
+        assertEquals(listOf(REWIND, PAUSE, FORWARD), item.buttons)
+        assertEquals(listOf(FORWARD), item.copy(supportsRewind = false).timedButtons)
+        assertTrue(item.copy(status = "Offline").timedButtons.isEmpty())
+        val restored = next.withNowPlaying(episode.copy(itemId = "13"), 3000)
+        assertTrue(restored.canSeek)
+        assertEquals(30.0, restored.positionNow(3000))
+    }
+
+    @Test fun relativeControlUsesSignedSecondsAndReturnsToZero() {
+        assertEquals(-60, relativeSeconds(-0.1f))
+        assertEquals(-30, relativeSeconds(0.25f))
+        assertEquals(0, relativeSeconds(0.5f))
+        assertEquals(30, relativeSeconds(0.75f))
+        assertEquals(60, relativeSeconds(1.1f))
+    }
+
     @Test fun compactControlsAlwaysContainPlayOrPauseExactlyOnce() {
         for (mask in 0..15) {
             val item = video.copy(

@@ -64,6 +64,29 @@ internal fun NowPlaying.mergeMedia(
     )
 }
 
+/** A queue reply may lag live playback. Only fill missing values, never rewind
+ * a known playhead or carry timing across a player/episode change. */
+internal fun NowPlaying.fillFromQueue(item: ProtoMessage, info: ProtoMessage?): NowPlaying {
+    val cover = artwork ?: item.bytes(Mrp.CI_ARTWORK_DATA)?.takeIf { it.isNotEmpty() }
+    if (position != null) return copy(artwork = cover)
+    val id = item.string(Mrp.CI_IDENTIFIER)
+    val name = item.message(Mrp.CI_METADATA)?.string(Mrp.META_TITLE) ?: info?.string(Mrp.NP_TITLE)
+    if ((itemId == null || id != itemId) && (title.isNullOrBlank() || name != title)) {
+        return copy(artwork = cover)
+    }
+    val matchingInfo = info?.takeIf { it.string(Mrp.NP_TITLE)?.let { t -> t == title } != false }
+    val sample = NowPlaying(playbackState = playbackState, playbackRate = playbackRate)
+        .mergeMedia(item, matchingInfo)
+    val length = duration?.takeIf { it.isFinite() && it > 0 }
+        ?: sample.duration?.takeIf { it.isFinite() && it > 0 }
+    return copy(
+        artwork = cover,
+        duration = length,
+        elapsedTime = elapsedTime?.takeIf { it.isFinite() && it >= 0 }
+            ?: sample.elapsedTime?.takeIf { it.isFinite() && it >= 0 },
+    )
+}
+
 // Accept Apple (2001) and Unix timestamps, ignoring future and stale samples.
 private fun snapshotAge(now: Double, timestamp: Double): Double {
     val delta = now - timestamp

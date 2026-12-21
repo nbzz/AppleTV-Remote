@@ -61,6 +61,8 @@
     <string name="track_unconfirmed">No response from the player. Check playback on the TV.</string>
     <string name="previous_track">Previous track</string>
     <string name="next_track">Next track</string>
+    <string name="relative_seek">Skip by</string>
+    <string name="relative_seconds">%1$+ds</string>
     <string name="skip_back">Back 10 seconds</string>
     <string name="skip_forward">Forward 10 seconds</string>
 

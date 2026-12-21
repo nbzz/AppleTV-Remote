@@ -1,5 +1,6 @@
 package dev.atvremote.protocol
 
+import dev.atvremote.protocol.airplay.fillFromQueue
 import dev.atvremote.protocol.airplay.mergeContentUpdate
 import dev.atvremote.protocol.airplay.mergeMedia
 import dev.atvremote.protocol.mrp.*
@@ -55,6 +56,28 @@ class MediaUpdatesTest {
         assertNull(updated.artist)
         assertNull(updated.duration)
         assertEquals(2.0, updated.elapsedTime)
+    }
+
+    @Test fun changingEpisodesCanFillTimingAfterCoverWithoutReusingPreviousPosition() {
+        val old = playing.copy(itemId = "1", title = "First", elapsedTime = 1350.0, duration = 1419.0)
+        val episode = Protobuf.Builder().string(1, "2")
+            .message(2, Protobuf.Builder().string(1, "Second")).bytes(3, byteArrayOf(42))
+        val next = old.mergeMedia(Protobuf.decode(episode.build()))
+        assertNull(next.position)
+        val timing = Protobuf.decode(Protobuf.Builder().string(1, "2").message(2,
+            Protobuf.Builder().string(1, "Second").varint(14, 1500).varint(35, 12)).build())
+        val restored = next.fillFromQueue(timing, null)
+        assertEquals(12.0 to 1500.0, restored.position)
+        assertSame(next.artwork, restored.artwork)
+        assertEquals(45.0, restored.copy(elapsedTime = 45.0).fillFromQueue(timing, null).elapsedTime)
+    }
+
+    @Test fun unidentifiableQueueItemsCannotRestoreTimeAndLiveStreamsRemainUnseekable() {
+        val stream = playing.copy(itemId = "live", title = "Stream")
+        assertNull(stream.fillFromQueue(item(now), null).position)
+        val live = Protobuf.decode(Protobuf.Builder().string(1, "live").build())
+        val info = Protobuf.decode(Protobuf.Builder().string(9, "Old").varint(3, 1500).varint(4, 30).build())
+        assertNull(stream.fillFromQueue(live, info).position)
     }
 
     @Test fun delayedArtworkOnlyAppliesToTheActiveAppAndItem() {

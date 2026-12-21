@@ -40,11 +40,14 @@ internal object PlaybackRequests {
         .string(Mrp.FIELD_IDENTIFIER, identifier)
         .string(Mrp.FIELD_UNIQUE_IDENTIFIER, UUID.randomUUID().toString())
 
-    // PlaybackQueueRequestMessage asks for one local image, without a web lookup.
-    fun artwork(id: String, index: Int) = envelope(32, id)
-        .message(37, Protobuf.Builder().varint(1, index.toLong()).varint(2, 1)
-            .double(4, 400.0).double(5, 400.0).bool(13, true))
-        .build()
+    // Request timing independently of artwork. Some players publish the new
+    // episode before its duration, even when the cover is already available.
+    fun queueItem(id: String, index: Int, includeArtwork: Boolean): ByteArray {
+        val options = Protobuf.Builder().varint(1, index.toLong()).varint(2, 1)
+            .bool(3, true).bool(8, true) // includeMetadata, includeInfo
+        if (includeArtwork) options.double(4, 400.0).double(5, 400.0).bool(13, true)
+        return envelope(32, id).message(37, options).build()
+    }
 
     fun navigate(id: String, command: Int) = envelope(1, id)
         .message(6, Protobuf.Builder().varint(1, command.toLong()))
@@ -59,10 +62,9 @@ internal object PlaybackRequests {
     }
 }
 
-/** Match an artwork response to the requested item even for a one-item slice
- * of a queue whose current position is nonzero. Never replace playback timing. */
-internal data class ArtworkKey(val bundle: String, val index: Int, val itemId: String?, val title: String?) {
-    fun extract(state: ProtoMessage): ByteArray? {
+/** Match even a one-item slice of a queue whose current position is nonzero. */
+internal data class QueueKey(val bundle: String, val index: Int, val itemId: String?, val title: String?) {
+    fun matchItem(state: ProtoMessage): ProtoMessage? {
         val client = state.message(Mrp.STATE_PLAYER_PATH)?.message(Mrp.PATH_CLIENT)
             ?.string(Mrp.CLIENT_BUNDLE_ID)
         if (client != null && client != bundle) return null
@@ -72,6 +74,6 @@ internal data class ArtworkKey(val bundle: String, val index: Int, val itemId: S
         if (id != null && itemId != null && id != itemId) return null
         val name = item.message(Mrp.CI_METADATA)?.string(Mrp.META_TITLE)
         if (title != null && name != null && title != name) return null
-        return item.bytes(Mrp.CI_ARTWORK_DATA)?.takeIf { it.isNotEmpty() }
+        return item
     }
 }

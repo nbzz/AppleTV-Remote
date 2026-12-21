@@ -44,6 +44,9 @@ Works with modern Apple TVs, where older DMAP-based remote apps no longer do.
 
 - The media card keeps the original artwork proportions and groups available controls
   beside the poster. Missing covers get up to two retries.
+- When Infuse omits timing after an episode change, supported 10-second skips
+  remain available. With both directions enabled, a relative slider offers
+  jumps of up to 60 seconds each way until the actual timeline arrives.
 - The remote and notifications discard stale commands after reconnecting or switching
   media. Text entry checks the active TV input session before sending.
 - The remote checks the connection after waking or changing networks.

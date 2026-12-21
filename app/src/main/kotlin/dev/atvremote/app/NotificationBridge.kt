@@ -33,13 +33,20 @@ data class NowPlayingSnapshot(
     val duration: Double?,
     /** Level in 0..1, or null when the Apple TV cannot route volume. */
     val volume: Double?,
+    val supportsRewind: Boolean = false,
+    val supportsForward: Boolean = false,
 ) {
     val active get() = status == null
     val canSeek get() = active && duration != null && position != null
 
+    val canRewind get() = canSeek || (active && supportsRewind)
+    val canForward get() = canSeek || (active && supportsForward)
+
     // The system fills missing track slots first, then the expanded row.
     val timedButtons: List<MediaButton> get() = when {
-        !canSeek -> emptyList()
+        !canRewind && !canForward -> emptyList()
+        !canRewind -> listOf(MediaButton.FORWARD)
+        !canForward -> listOf(MediaButton.REWIND)
         canPrevious && !canNext -> listOf(MediaButton.FORWARD, MediaButton.REWIND)
         else -> listOf(MediaButton.REWIND, MediaButton.FORWARD)
     }
@@ -47,9 +54,9 @@ data class NowPlayingSnapshot(
     val buttons: List<MediaButton> get() = buildList {
         if (!active) return@buildList
         if (canPrevious) add(MediaButton.PREVIOUS)
-        if (canSeek) add(MediaButton.REWIND)
+        if (canRewind) add(MediaButton.REWIND)
         add(if (playing) MediaButton.PAUSE else MediaButton.PLAY)
-        if (canSeek) add(MediaButton.FORWARD)
+        if (canForward) add(MediaButton.FORWARD)
         if (canNext) add(MediaButton.NEXT)
     }
 }

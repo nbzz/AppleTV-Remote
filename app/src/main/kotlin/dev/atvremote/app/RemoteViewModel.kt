@@ -127,6 +127,9 @@ data class UiState(
         }
 
     val canSeek get() = activePlayer && playhead != null && nowPlaying?.position != null
+    // Companion reports relative skips even when MRP has no absolute timeline.
+    val canRewind get() = canSeek || (activePlayer && capabilities?.skipBackward == true)
+    val canForward get() = canSeek || (activePlayer && capabilities?.skipForward == true)
     val canPrevious get() = canNavigate(Track.PREVIOUS)
     val canNext get() = canNavigate(Track.NEXT)
 
@@ -311,6 +314,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 artwork = state.artwork.takeIf { playing != null },
                 canPrevious = playing != null && state.canPrevious,
                 canNext = playing != null && state.canNext,
+                supportsRewind = state.canRewind,
+                supportsForward = state.canForward,
                 rate = if (state.canSeek) state.playheadRate.toFloat() else 0f,
                 playing = playing?.playbackState == PlaybackState.PLAYING,
                 position = state.playhead.takeIf { state.canSeek },
@@ -377,11 +382,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 RemoteCommand.Previous -> navigateTrack(Track.PREVIOUS, current)
                 RemoteCommand.Next -> navigateTrack(Track.NEXT, current)
                 is RemoteCommand.Skip, is RemoteCommand.SeekTo -> {
-                    val position = current.positionNow(now) ?: return@command
-                    val duration = current.currentMedia?.position?.second ?: return@command
-                    val delta = request.seekDelta(position, duration) ?: return@command
+                    val delta = current.skipDelta(request, now) ?: return@command
                     skipBy(delta)
-                    nudgePlayhead(delta, token, current.playheadAt)
+                    if (current.canSeek) nudgePlayhead(delta, token, current.playheadAt)
                 }
                 is RemoteCommand.SetVolume -> {
                     setVolume(request.level)

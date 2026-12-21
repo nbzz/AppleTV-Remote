@@ -5,7 +5,7 @@ import kotlin.test.*
 
 class PlaybackRequestsTest {
     @Test fun artworkRequestUsesCurrentIndexAndFixed64Dimensions() {
-        val message = Protobuf.decode(PlaybackRequests.artwork("test", 7))
+        val message = Protobuf.decode(PlaybackRequests.queueItem("test", 7, includeArtwork = true))
         assertEquals(32L, message.varint(1))
         assertEquals("test", message.string(2))
         val options = assertNotNull(message.message(37))
@@ -14,9 +14,13 @@ class PlaybackRequestsTest {
         assertEquals(400.0, options.double(4))
         assertEquals(400.0, options.double(5))
         assertEquals(true, options.bool(13))
+        val timing = Protobuf.decode(PlaybackRequests.queueItem("test", 7, false)).message(37)!!
+        assertEquals(true, timing.bool(3))
+        assertEquals(true, timing.bool(8))
+        assertFalse(timing.has(4) || timing.has(5) || timing.has(13))
     }
 
-    private val key = ArtworkKey("player", 7, "episode-7", "Title")
+    private val key = QueueKey("player", 7, "episode-7", "Title")
 
     private fun response(app: String, id: String, title: String): ProtoMessage {
         val path = Protobuf.Builder().message(2, Protobuf.Builder().string(2, app))
@@ -27,13 +31,13 @@ class PlaybackRequestsTest {
     }
 
     @Test fun oneItemQueueSliceMayRepresentANonzeroPosition() {
-        assertContentEquals(byteArrayOf(1, 2), key.extract(response("player", "episode-7", "Title")))
+        assertContentEquals(byteArrayOf(1, 2), key.matchItem(response("player", "episode-7", "Title"))?.bytes(3))
     }
 
     @Test fun ignoresLateOrMismatchedImages() {
-        assertNull(key.extract(response("other", "episode-7", "Title")))
-        assertNull(key.extract(response("player", "episode-6", "Title")))
-        assertNull(key.extract(response("player", "episode-7", "Old")))
+        assertNull(key.matchItem(response("other", "episode-7", "Title"))?.bytes(3))
+        assertNull(key.matchItem(response("player", "episode-6", "Title")))
+        assertNull(key.matchItem(response("player", "episode-7", "Old")))
     }
 
     @Test fun trackCommandsUseMrpCodesAndNeverSeekOrSkipChapters() {
