@@ -51,6 +51,12 @@ sealed interface Screen {
     data class Remote(val device: AppleTvDevice) : Screen
 }
 
+enum class RemotePanel {
+    REMOTE, KEYBOARD, APPS;
+
+    fun forLayout(landscape: Boolean) = if (landscape && this == REMOTE) APPS else this
+}
+
 data class UiState(
     val screen: Screen = Screen.DeviceList,
     val devices: List<AppleTvDevice> = emptyList(),
@@ -60,7 +66,7 @@ data class UiState(
     val volume: Double? = null,
     /** Null until the device reports what it can actually control. */
     val capabilities: MediaCapabilities? = null,
-    val keyboardOpen: Boolean = false,
+    val panel: RemotePanel = RemotePanel.REMOTE,
     /** Text currently in the focused field on the TV, null if none is focused. */
     val fieldText: String? = null,
     /**
@@ -88,8 +94,32 @@ data class UiState(
     val error: String? = null,
     val pairedKeys: Set<String> = emptySet(),
 ) {
-    private val activePlayer get() = airplayPaired && !offline && !reconnecting &&
-        when (nowPlaying?.playbackState) {
+    fun togglePanel(target: RemotePanel): UiState =
+        copy(panel = if (panel == target) RemotePanel.REMOTE else target)
+
+    // An update for an already focused TV field must not reopen a keyboard
+    // the user has dismissed or replaced with the app grid.
+    fun withTextFocus(text: String?): UiState = copy(
+        panel = when {
+            text != null && !textFieldFocused -> RemotePanel.KEYBOARD
+            text == null && panel == RemotePanel.KEYBOARD -> RemotePanel.REMOTE
+            else -> panel
+        },
+        textFieldFocused = text != null, fieldText = text, checkingField = false,
+    )
+
+    // Infuse may retain a paused playhead after clearing the current item.
+    // Keep genuine pauses and allow a playing stream to lack a title.
+    val currentMedia: NowPlaying? get() = nowPlaying?.takeIf {
+        when (it.playbackState) {
+            PlaybackState.STOPPED -> false
+            PlaybackState.PLAYING, PlaybackState.SEEKING -> true
+            else -> !it.title.isNullOrBlank() || !it.artist.isNullOrBlank() || it.artwork?.isNotEmpty() == true
+        }
+    }
+
+    val activePlayer get() = airplayPaired && !offline && !reconnecting &&
+        when (currentMedia?.playbackState) {
             PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.SEEKING -> true
             else -> false
         }
@@ -252,18 +282,18 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        val playing = state.nowPlaying?.takeIf { it.isActive }
+        val playing = state.currentMedia
         val labels = playing?.mediaLabels()
         NotificationBridge.publish(
             NowPlayingSnapshot(
                 deviceName = device.name,
-                title = labels?.title,
+                title = labels?.title ?: playing?.let { str(R.string.now_playing) },
                 artist = labels?.subtitle ?: playing?.appName,
                 album = playing?.album,
-                artwork = state.artwork,
+                artwork = state.artwork.takeIf { playing != null },
                 canPrevious = playing != null && state.canPrevious,
                 canNext = playing != null && state.canNext,
-                rate = state.playheadRate.toFloat(),
+                rate = if (state.canSeek) state.playheadRate.toFloat() else 0f,
                 playing = playing?.playbackState == PlaybackState.PLAYING,
                 position = state.positionNow()?.takeIf { state.canSeek },
                 duration = playing?.position?.second?.takeIf { state.canSeek },
@@ -562,14 +592,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
         r.onTextFocus = { session ->
             _state.update { st ->
-                if (!current()) st
-                else if (session != null) st.copy(
-                    keyboardOpen = true, fieldText = session.textBeforeCursor,
-                    textFieldFocused = true, checkingField = false,
-                ) else st.copy(
-                    keyboardOpen = false, fieldText = null,
-                    textFieldFocused = false, checkingField = false,
-                )
+                if (current()) st.withTextFocus(session?.textBeforeCursor) else st
             }
         }
         r.onCapabilities = { caps ->
@@ -593,7 +616,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun UiState.disconnected() = withNowPlaying(null).copy(
         offline = true, capabilities = null, volume = null, textFieldFocused = false,
-        fieldText = null, checkingField = false, keyboardOpen = false,
+        fieldText = null, checkingField = false, panel = RemotePanel.REMOTE,
     )
 
     /** All socket changes go through the selected TV's gate. */
@@ -1019,18 +1042,26 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             .apply()
     }
 
-    fun toggleKeyboard() {
-        val opening = !_state.value.keyboardOpen
-        _state.update { it.copy(keyboardOpen = opening) }
-        if (opening) refreshTextField()
+    fun togglePanel(target: RemotePanel) {
+        _state.update { it.togglePanel(target) }
+        if (target == RemotePanel.KEYBOARD && state.value.panel == target) refreshTextField()
+    }
+
+    fun closePanel(expected: RemotePanel) = _state.update {
+        if (it.panel == expected) it.copy(panel = RemotePanel.REMOTE) else it
     }
 
     /** Ask the device whether a text field is focused, and what it holds. */
     private fun refreshTextField() = command {
+        if (state.value.panel != RemotePanel.KEYBOARD) return@command
         _state.update { it.copy(checkingField = true) }
         try {
             val session = textInputSession()
-            _state.update { if (remote === this) it.copy(fieldText = session?.textBeforeCursor) else it }
+            _state.update {
+                if (remote === this && it.checkingField && it.panel == RemotePanel.KEYBOARD)
+                    it.copy(fieldText = session?.textBeforeCursor)
+                else it
+            }
         } finally {
             _state.update { if (remote === this) it.copy(checkingField = false) else it }
         }

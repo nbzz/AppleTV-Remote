@@ -1,12 +1,15 @@
 package dev.atvremote.app
 
-import androidx.compose.animation.AnimatedVisibility
+import android.content.res.Configuration
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -131,31 +134,39 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
     if (padOptions) {
         PadSettingsDialog(state.padSettings, vm::setPadSettings) { padOptions = false }
     }
-    var showApps by remember { mutableStateOf(false) }
-    // The system back button folds the app drawer away before it ever gets a
-    // chance to leave the remote itself.
-    BackHandler(enabled = showApps) { showApps = false }
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val panel = state.panel.forLayout(landscape)
+    val keyboardOpen = panel == RemotePanel.KEYBOARD
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Keep a draft across panel switches, never across TV fields or devices.
+    var draft by remember(device.credentialKey, state.textFieldFocused) { mutableStateOf("") }
+
+    fun switchTo(target: RemotePanel) {
+        if (keyboardOpen) {
+            focus.clearFocus()
+            keyboard?.hide()
+        }
+        vm.togglePanel(target)
+    }
+
+    BackHandler(enabled = state.panel != RemotePanel.REMOTE) { vm.closePanel(state.panel) }
+    LaunchedEffect(panel, state.offline, state.reconnecting) {
+        if (panel == RemotePanel.APPS && state.apps.isEmpty() && !state.offline && !state.reconnecting) {
+            vm.loadApps()
+        }
+    }
     // A hold has no on-screen feedback of its own, so the buzz is the only
     // signal that it registered rather than a tap.
     val haptics = LocalHapticFeedback.current
 
-    BoxWithConstraints(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars)
             .imePadding()
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
-        // Landscape puts the pad and the controls side by side; portrait stacks
-        // them, with the pad taking whatever height is left over.
-        val landscape = maxWidth > maxHeight
-
-        // The drawer is the landscape screen too, so its apps load for it.
-        LaunchedEffect(showApps, landscape) {
-            if ((showApps || landscape) && state.apps.isEmpty()) vm.loadApps()
-        }
-
-        Column(Modifier.fillMaxSize()) {
         // ---- header ----
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -172,6 +183,8 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
             Column(Modifier.weight(1f)) {
                 Text(
                     device.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -199,29 +212,15 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
                     .clickable { padOptions = true }
                     .padding(8.dp),
             )
-            Icon(
-                Icons.Default.Keyboard,
-                contentDescription = stringResource(R.string.cd_keyboard),
-                tint = if (state.keyboardOpen) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable { vm.toggleKeyboard() }
-                    .padding(8.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                Icons.Default.Apps,
-                contentDescription = stringResource(R.string.cd_apps),
-                tint = if (showApps) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable { showApps = !showApps }
-                    .padding(8.dp),
-            )
+            PanelButton(Icons.Default.Keyboard, stringResource(R.string.cd_keyboard), keyboardOpen) {
+                switchTo(RemotePanel.KEYBOARD)
+            }
+            if (!landscape) {
+                Spacer(Modifier.width(4.dp))
+                PanelButton(Icons.Default.Apps, stringResource(R.string.cd_apps), panel == RemotePanel.APPS) {
+                    switchTo(RemotePanel.APPS)
+                }
+            }
             Spacer(Modifier.width(4.dp))
             // A tap opens Control Centre, which is what the remote's own power
             // button does — sleeping outright, with no confirmation and no way
@@ -251,71 +250,75 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
             ErrorBanner(message) { vm.dismissError() }
         }
 
-        AnimatedVisibility(
-            visible = state.keyboardOpen,
-            enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
-            exit = ExitTransition.None,
-        ) {
-            Spacer(Modifier.height(12.dp))
-            TextEntry(state, vm)
-        }
-
-
-        // The drawer owns this screen in two cases: opened explicitly, and
-        // landscape — on a big-but-short display the pad has no room to
-        // breathe, and a grid of launchable apps is the better use of the
-        // space. Nothing else: just the apps.
-        AnimatedVisibility(
-            visible = showApps || landscape,
-            modifier = Modifier.weight(1f),
-            enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-            exit = ExitTransition.None,
-        ) {
-            AppGrid(state, vm, Modifier.fillMaxSize(), columns = if (landscape) 5 else 3)
-        }
-
-        if (!(showApps || landscape)) {
-            // Every seam — above the card, around the pad, between the button
-            // rows, and at the page edges — shares the leftover height
-            // equally, while the pad region gets the lion's share so the
-            // square inside it grows to full width whenever the space allows.
-            Spacer(Modifier.weight(1f))
-            NowPlayingSection(device, state, vm)
-            Spacer(Modifier.weight(1f))
-
-            // Hidden outright while typing: squeezed down to a sliver is the
-            // worst of both worlds, and the pad is useless during text entry.
-            if (!state.keyboardOpen) {
-            Box(
-                modifier = Modifier
-                    .weight(10f)
-                    .fillMaxWidth()
-                    .animateContentSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                TouchPad(
-                    modifier = Modifier.fillMaxSize(),
-                    settings = state.padSettings,
-                    playing = state.nowPlaying?.playbackState in setOf(
-                        PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.SEEKING,
-                    ),
-                    vm = vm,
-                )
+        when (panel) {
+            RemotePanel.APPS -> AppGrid(
+                state, vm, Modifier.weight(1f).padding(top = 16.dp),
+                columns = if (landscape) 5 else 3,
+            )
+            RemotePanel.KEYBOARD -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                // Fill the area above the IME. Allow scrolling on shorter
+                // displays instead of clipping the controls below the field.
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
+                        .padding(top = 16.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    TextEntry(state, vm, draft) { draft = it }
+                    if (!landscape) {
+                        if (state.currentMedia != null) {
+                            Spacer(Modifier.height(12.dp))
+                            NowPlayingSection(device, state, vm)
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        TransportRow(state, vm)
+                        if (state.capabilities?.volume == true) {
+                            Spacer(Modifier.height(12.dp))
+                            VolumeRow(vm)
+                        }
+                    }
+                }
             }
-            }
-
-            Spacer(Modifier.weight(1f))
-            TransportRow(state, vm)
-            if (state.capabilities?.volume == true) {
+            RemotePanel.REMOTE -> {
                 Spacer(Modifier.weight(1f))
-                VolumeRow(vm)
+                NowPlayingSection(device, state, vm)
+                Spacer(Modifier.weight(1f))
+                Box(
+                    modifier = Modifier.weight(10f).fillMaxWidth().animateContentSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TouchPad(
+                        modifier = Modifier.fillMaxSize(),
+                        settings = state.padSettings,
+                        playing = state.activePlayer,
+                        vm = vm,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                TransportRow(state, vm)
+                if (state.capabilities?.volume == true) {
+                    Spacer(Modifier.weight(1f))
+                    VolumeRow(vm)
+                }
+                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(12.dp))
             }
-            Spacer(Modifier.weight(1f))
-        }
-
-        Spacer(Modifier.height(12.dp))
         }
     }
+}
+
+@Composable
+private fun PanelButton(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Icon(
+        icon,
+        contentDescription = label,
+        tint = if (active) colors.primary else colors.onSurfaceVariant,
+        modifier = Modifier.size(40.dp).clip(CircleShape)
+            .background(if (active) colors.primary.copy(alpha = 0.10f) else Color.Transparent)
+            .semantics { selected = active }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(8.dp),
+    )
 }
 
 @Composable
@@ -324,7 +327,7 @@ private fun NowPlayingSection(
     state: UiState,
     vm: RemoteViewModel,
 ) {
-    if (state.airplayPaired) NowPlayingCard(state, state.nowPlaying ?: NowPlaying(), vm)
+    if (state.airplayPaired) NowPlayingCard(state, state.currentMedia ?: NowPlaying(), vm)
     else EnableNowPlaying(device, state, vm)
 }
 
@@ -549,63 +552,51 @@ private fun RoundButton(icon: ImageVector, description: String, onClick: () -> U
  * RTI session to read authoritative state, so per-character sends would be both
  * slow and racy.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TextEntry(state: UiState, vm: RemoteViewModel) {
-    var draft by remember { mutableStateOf("") }
+private fun TextEntry(state: UiState, vm: RemoteViewModel, draft: String, onDraft: (String) -> Unit) {
     val focusRequester = remember { FocusRequester() }
+    val imeVisible = WindowInsets.isImeVisible
+    var imeWasVisible by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    LaunchedEffect(imeVisible) {
+        if (imeVisible) imeWasVisible = true
+        else if (imeWasVisible) vm.closePanel(RemotePanel.KEYBOARD)
+    }
+
+    val canSend = draft.isNotEmpty() && state.fieldText != null && !state.checkingField
+    fun submit() {
+        if (!canSend) return
+        vm.sendText(draft)
+        onDraft("")
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = onDraft,
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focusRequester),
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.type_on_tv)) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = {
-                    vm.sendText(draft)
-                    draft = ""
-                }),
+                keyboardOptions = KeyboardOptions(
+                    imeAction = if (state.fieldText == null) ImeAction.Done else ImeAction.Send,
+                ),
+                keyboardActions = KeyboardActions(
+                    onSend = { submit() },
+                    onDone = { vm.closePanel(RemotePanel.KEYBOARD) },
+                ),
             )
-            Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface)
-                    .clickable {
-                        vm.sendText(draft)
-                        draft = ""
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Default.Send,
-                    contentDescription = stringResource(R.string.send_text),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
+            if (canSend) {
+                Spacer(Modifier.width(8.dp))
+                TextAction(Icons.Default.Send, stringResource(R.string.send_text)) { submit() }
             }
-            Spacer(Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface)
-                    .clickable { vm.clearText() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Default.Backspace,
-                    contentDescription = stringResource(R.string.clear_field),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
+            if (!state.fieldText.isNullOrEmpty() && !state.checkingField) {
+                Spacer(Modifier.width(4.dp))
+                TextAction(Icons.Default.Backspace, stringResource(R.string.clear_field), vm::clearText)
             }
         }
 
@@ -618,9 +609,23 @@ private fun TextEntry(state: UiState, vm: RemoteViewModel) {
         }
         Text(
             status,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+private fun TextAction(icon: ImageVector, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(48.dp).clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, description, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -642,7 +647,7 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
                     .background(colors.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                if (state.artwork != null) {
+                if (playing.isActive && state.artwork != null) {
                     Image(
                         bitmap = state.artwork.asImageBitmap(),
                         contentDescription = null,
@@ -657,7 +662,6 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 val stateLabel = when (playing.playbackState) {
                     PlaybackState.SEEKING -> stringResource(R.string.state_seeking)
-                    PlaybackState.STOPPED -> stringResource(R.string.state_stopped)
                     PlaybackState.INTERRUPTED -> stringResource(R.string.state_interrupted)
                     else -> null
                 }
@@ -669,7 +673,7 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
                     )
                 }
                 Text(
-                    labels.title ?: stringResource(R.string.nothing_playing),
+                    labels.title ?: stringResource(if (playing.isActive) R.string.now_playing else R.string.nothing_playing),
                     fontSize = if (playing.isActive) 18.sp else 15.sp,
                     lineHeight = 23.sp, fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -720,7 +724,7 @@ private const val SKIP_SECONDS = 10.0
 /** Tick only this row. A drag updates the preview and sends one command on release. */
 @Composable
 private fun PlaybackProgress(state: UiState, vm: RemoteViewModel, modifier: Modifier) {
-    val playing = state.nowPlaying ?: return
+    val playing = state.currentMedia ?: return
     val duration = playing.position?.second ?: return
     var position by remember(state.playhead, state.playheadAt, state.playheadRate, duration) {
         mutableStateOf(state.positionNow())
@@ -971,6 +975,7 @@ private fun AppTile(app: AppInfo, onClick: () -> Unit) {
         Text(
             app.name,
             fontSize = 11.sp,
+            lineHeight = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

@@ -65,9 +65,9 @@
     <string name="skip_forward">Forward 10 seconds</string>
 
     <!-- Now playing -->
+    <string name="now_playing">Now playing</string>
     <string name="nothing_playing">Nothing playing</string>
     <string name="state_seeking">Seeking</string>
-    <string name="state_stopped">Stopped</string>
     <string name="state_interrupted">Interrupted</string>
     <string name="show_playing">Show what\'s playing</string>
     <string name="needs_second_pairing">Needs a second pairing code from the TV</string>

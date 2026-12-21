@@ -41,6 +41,21 @@ class PlaybackTest {
         assertTrue(both.withNowPlaying(track.copy(playbackState = PlaybackState.PAUSED), 2000).canSeek)
     }
 
+    @Test fun clearedPausedItemWithStaleInfuseTimeDoesNotExposeControls() {
+        val idle = NowPlaying(appName = "Infuse", playbackState = PlaybackState.PAUSED,
+            elapsedTime = 25.0, duration = 1419.0, navigation = Navigation(next = 5))
+        val state = player.withNowPlaying(idle, 2000)
+        assertNull(state.currentMedia)
+        assertFalse(state.canSeek || state.canPrevious || state.canNext || state.activePlayer)
+        assertNull(player.withNowPlaying(track.copy(playbackState = PlaybackState.STOPPED), 2000).currentMedia)
+        val paused = state.withNowPlaying(idle.copy(title = "Episode"), 3000)
+        assertTrue(paused.canSeek)
+        assertEquals("Episode", paused.currentMedia?.title)
+        val live = state.withNowPlaying(NowPlaying(playbackState = PlaybackState.PLAYING), 3000)
+        assertNotNull(live.currentMedia)
+        assertFalse(live.canSeek)
+    }
+
     @Test fun rejectedDirectionStaysHiddenUntilItemChanges() {
         val rejected = player.copy(capabilities = MediaCapabilities.fromFlags(12), rejectedTracks = setOf(Track.NEXT))
         assertTrue(rejected.canPrevious && !rejected.canNext)
