@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
@@ -101,6 +102,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -636,95 +638,104 @@ private fun TextAction(icon: ImageVector, description: String, onClick: () -> Un
 private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewModel) {
     val labels = remember(playing.title, playing.artist) { playing.mediaLabels() }
     val colors = MaterialTheme.colorScheme
-    val hasTracks = state.canPrevious || state.canNext
     val artwork = state.artwork?.takeIf { playing.isActive }
-    val imageSize = when {
-        artwork != null -> artworkSize(artwork.width, artwork.height)
-        !playing.isActive -> DpSize(48.dp, 48.dp)
-        labels.episodeNumber != null -> artworkSize(2, 3)
-        else -> DpSize(76.dp, 76.dp)
-    }
-    Column(
+    val buttonCount = (if (state.canSeek) 2 else 0) +
+        (if (state.canPrevious) 1 else 0) + (if (state.canNext) 1 else 0)
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(colors.surface)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(vertical = if (buttonCount > 0) 10.dp else 12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(imageSize).clip(RoundedCornerShape(9.dp))
-                    .background(colors.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (artwork != null) {
-                    Image(
-                        bitmap = artwork.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(Icons.Default.MusicNote, contentDescription = null, tint = colors.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val stateLabel = when (playing.playbackState) {
-                    PlaybackState.SEEKING -> stringResource(R.string.state_seeking)
-                    PlaybackState.INTERRUPTED -> stringResource(R.string.state_interrupted)
-                    else -> null
-                }
-                val caption = listOfNotNull(playing.appName, stateLabel, labels.episodeNumber).joinToString(" · ")
-                if (caption.isNotBlank()) {
-                    Text(
-                        caption, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
-                        color = colors.onSurfaceVariant, maxLines = if (labels.episodeNumber != null) 2 else 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    labels.title ?: stringResource(if (playing.isActive) R.string.now_playing else R.string.nothing_playing),
-                    fontSize = if (playing.isActive) 19.sp else 15.sp,
-                    lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                labels.detail?.let {
-                    Text(
-                        it, fontSize = 14.sp, lineHeight = 20.sp,
-                        color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+        val margin = 12.dp
+        val inlineWidth = inlineArtworkWidth(maxWidth - margin * 2, buttonCount, fontScale)
+        val inset = if (inlineWidth == null) 0.dp else mediaControlInset
+        val imageSize = when {
+            artwork != null -> artworkSize(artwork.width, artwork.height, inlineWidth)
+            !playing.isActive -> DpSize(48.dp, 48.dp)
+            labels.episodeNumber != null -> artworkSize(2, 3, inlineWidth)
+            else -> DpSize(76.dp, 76.dp)
         }
-
-        // One row for a typical video. Keep a full-width seek bar when the
-        // player also offers track controls, even on narrow phones.
-        if (state.canSeek || hasTracks) {
-            Spacer(Modifier.height(6.dp))
-            if (hasTracks && state.canSeek) PlaybackProgress(state, vm, Modifier.fillMaxWidth())
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (state.canPrevious) {
-                    TransportButton(Icons.Default.SkipPrevious, stringResource(R.string.previous_track), vm::skipToPrevious)
-                }
-                if (state.canSeek) {
-                    TransportButton(Icons.Default.Replay10, stringResource(R.string.skip_back)) {
-                        vm.skip(-SKIP_SECONDS)
-                    }
-                    if (!hasTracks) {
-                        PlaybackProgress(state, vm, Modifier.weight(1f).padding(horizontal = 12.dp))
-                    }
-                    TransportButton(Icons.Default.Forward10, stringResource(R.string.skip_forward)) {
-                        vm.skip(SKIP_SECONDS)
+        Column(Modifier.padding(start = margin, end = margin - inset)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(imageSize)
+                        .clip(RoundedCornerShape(if (inlineWidth != null) 12.dp else 9.dp))
+                        .background(colors.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (artwork != null) {
+                        Image(
+                            bitmap = artwork.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = colors.onSurfaceVariant)
                     }
                 }
-                if (state.canNext) {
-                    TransportButton(Icons.Default.SkipNext, stringResource(R.string.next_track), vm::skipToNext)
+                Spacer(Modifier.width(mediaColumnGap - inset))
+                Column(Modifier.weight(1f)) {
+                    MediaHeading(playing, labels, Modifier.padding(horizontal = inset))
+                    if (inlineWidth != null) PlaybackControls(state, vm)
                 }
             }
+            if (inlineWidth == null && buttonCount > 0) PlaybackControls(state, vm)
+        }
+    }
+}
+
+@Composable
+private fun MediaHeading(playing: NowPlaying, labels: MediaLabels, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val stateLabel = when (playing.playbackState) {
+            PlaybackState.SEEKING -> stringResource(R.string.state_seeking)
+            PlaybackState.INTERRUPTED -> stringResource(R.string.state_interrupted)
+            else -> null
+        }
+        val caption = listOfNotNull(playing.appName, stateLabel, labels.episodeNumber).joinToString(" · ")
+        if (caption.isNotBlank()) {
+            Text(
+                caption, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
+                color = colors.onSurfaceVariant, maxLines = if (labels.episodeNumber != null) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            labels.title ?: stringResource(if (playing.isActive) R.string.now_playing else R.string.nothing_playing),
+            fontSize = if (playing.isActive) 18.sp else 15.sp,
+            lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        labels.detail?.let {
+            Text(
+                it, fontSize = 14.sp, lineHeight = 19.sp,
+                color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaybackControls(state: UiState, vm: RemoteViewModel) {
+    if (state.canSeek) {
+        PlaybackProgress(state, vm, Modifier.fillMaxWidth().padding(horizontal = mediaControlInset))
+    } else {
+        Spacer(Modifier.height(6.dp))
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        if (state.canPrevious) {
+            TransportButton(Icons.Default.SkipPrevious, stringResource(R.string.previous_track), vm::skipToPrevious)
+        }
+        if (state.canSeek) {
+            TransportButton(Icons.Default.Replay10, stringResource(R.string.skip_back)) { vm.skip(-SKIP_SECONDS) }
+            TransportButton(Icons.Default.Forward10, stringResource(R.string.skip_forward)) { vm.skip(SKIP_SECONDS) }
+        }
+        if (state.canNext) {
+            TransportButton(Icons.Default.SkipNext, stringResource(R.string.next_track), vm::skipToNext)
         }
     }
 }
@@ -793,7 +804,7 @@ private fun PlaybackProgress(state: UiState, vm: RemoteViewModel, modifier: Modi
                 center = Offset(size.width * fraction, size.height / 2),
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatTime(shown), fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
             Text("-${formatTime(duration - shown)}", fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
@@ -809,14 +820,18 @@ private fun formatTime(seconds: Double): String {
 }
 
 @Composable
-private fun TransportButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+private fun RowScope.TransportButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    // Keep 48 dp of touch height around the lighter, inset button face.
     Box(
-        Modifier.size(48.dp).clip(CircleShape)
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-            .clickable(role = Role.Button, onClick = onClick),
+        Modifier.weight(1f).height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = mediaControlInset, vertical = 2.dp)
+            .background(ink.copy(alpha = 0.06f), RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = description, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(26.dp))
+        Icon(icon, description, tint = ink, modifier = Modifier.size(26.dp))
     }
 }
 

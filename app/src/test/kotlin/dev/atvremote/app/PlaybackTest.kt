@@ -1,5 +1,7 @@
 package dev.atvremote.app
 
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import dev.atvremote.protocol.companion.MediaCapabilities
 import dev.atvremote.protocol.mrp.Navigation
 import dev.atvremote.protocol.mrp.Track
@@ -84,6 +86,21 @@ class PlaybackTest {
         checkSize(1920, 1080, 112f, 63f)
         checkSize(400, 400, 76f, 76f)
         checkSize(300, 400, 72f, 96f)
+    }
+
+    @Test fun sideBySideCardFitsPosterAndReservesRoomForEveryControl() {
+        val width = inlineArtworkWidth(305.dp, buttonCount = 2, fontScale = 1f)
+        assertEquals(DpSize(100.dp, 150.dp), artworkSize(104, 156, width))
+        assertEquals(DpSize(100.dp, 100.dp), artworkSize(400, 400, width))
+        assertEquals(DpSize(100.dp, 56.25.dp), artworkSize(1920, 1080, width))
+        val four = inlineArtworkWidth(305.dp, buttonCount = 4, fontScale = 1f)!!
+        assertTrue(305.dp - four - mediaColumnGap + mediaControlInset * 2 >= 48.dp * 4)
+    }
+
+    @Test fun cardMovesControlsBelowWhenWidthIsLimitedAndStaysCompactWhenIdle() {
+        assertNull(inlineArtworkWidth(256.dp, buttonCount = 4, fontScale = 1f))
+        assertNull(inlineArtworkWidth(305.dp, buttonCount = 2, fontScale = 1.5f))
+        assertNull(inlineArtworkWidth(305.dp, buttonCount = 0, fontScale = 1f))
     }
 
     @Test fun coverUpdateKeepsAnchorAndPauseFreezesAtCurrentPosition() {
