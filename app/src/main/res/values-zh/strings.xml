@@ -34,6 +34,13 @@
     <string name="volume_percent">音量 %1$d%%</string>
 
     <!-- 触摸板与按键 -->
+    <string name="pad_settings">触摸板设置</string>
+    <string name="pad_swipe_hint">整面可滑动。轻点外圈移动一格，长按中央打开更多选项。</string>
+    <string name="pad_sensitivity">滑动灵敏度 · %1$d%%</string>
+    <string name="pad_protect">播放防误触</string>
+    <string name="pad_protect_hint">检测到正在播放或暂停时，横向滑动需要更长距离，减少误快进和误快退。</string>
+    <string name="pad_reset">恢复默认设置</string>
+    <string name="pad_select">确认</string>
     <string name="cd_up">上</string>
     <string name="cd_down">下</string>
     <string name="cd_left">左</string>

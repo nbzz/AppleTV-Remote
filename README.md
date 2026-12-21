@@ -15,11 +15,11 @@ Works with modern Apple TVs, where older DMAP-based remote apps no longer do.
 ## Features
 
 - **Discovery** — finds Apple TVs on your network automatically
-- **Siri-Remote-style pad** — directional buttons around the rim, a touch
-  surface in the middle. Swiping streams real touch samples with a
-  pointer-ballistics curve, so momentum scrolling behaves like the hardware
-  remote; tap selects, holding the surface sends a long press, which is how
-  tvOS opens contextual menus
+- **Touchpad** — swipe from anywhere, including the rim. Tap the rim for a
+  single step or hold it to repeat. Tap the centre to select, or hold for a
+  context menu. The sliders icon in the header opens touchpad settings.
+  Adjust sensitivity from 50% to 200%. With accidental seek protection on,
+  horizontal swipes need more travel when Now Playing reports playback or pause.
 - **Menu, Home, Play/Pause** — the play button reflects real playback state
 - **Power** — tap opens Control Centre, as the remote's own power button does;
   hold to wake a sleeping Apple TV

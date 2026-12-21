@@ -14,6 +14,8 @@ import dev.atvremote.protocol.companion.Button
 import dev.atvremote.protocol.companion.CompanionClient
 import dev.atvremote.protocol.companion.MediaCapabilities
 import dev.atvremote.protocol.companion.TouchPhase
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import dev.atvremote.protocol.airplay.Ap2Session
 import dev.atvremote.protocol.airplay.AirPlayAuth
 import dev.atvremote.protocol.airplay.AirPlayConnection
@@ -36,14 +38,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/**
- * How the central touch surface behaves.
- *
- * Tap-to-navigate and drag-to-scroll compete for the same gestures, so rather
- * than have them interfere the surface commits to one at a time.
- */
-enum class PadMode { DPAD, SWIPE }
 
 /** Where the user currently is in the connect/pair/control flow. */
 sealed interface Screen {
@@ -83,7 +77,7 @@ data class UiState(
     val autoConnecting: Boolean = false,
     /** The device to offer a wake-and-retry for after a failed connect. */
     val wakeTarget: AppleTvDevice? = null,
-    val padMode: PadMode = PadMode.DPAD,
+    val padSettings: PadSettings = PadSettings(),
     val error: String? = null,
     val pairedKeys: Set<String> = emptySet(),
 ) {
@@ -144,7 +138,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     /** Network work outlives individual composables, so it gets its own scope. */
     private val netScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var remote: AppleTvRemote? = null
+    @Volatile private var remote: AppleTvRemote? = null
     private var currentDevice: AppleTvDevice? = null
     private var ap2: Ap2Session? = null
     private var airplayConnection: AirPlayConnection? = null
@@ -152,12 +146,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private var pairingClient: CompanionClient? = null
     private var pairingSession: CompanionClient.PairingSession? = null
 
-    // Touch samples for the pad. Declared ahead of init: the drain coroutine
-    // starts there, and a property read before its declaration line would be
-    // null — the intermittent startup crash.
-    private val touchInput = Channel<TouchSample>(Channel.UNLIMITED)
-
-    private val _state = MutableStateFlow(UiState())
+    private val padInput = Channel<PadEvent>(Channel.UNLIMITED)
+    private val padPrefs = app.getSharedPreferences("pad", Application.MODE_PRIVATE)
+    private val _state = MutableStateFlow(UiState(padSettings = PadSettings(
+        sensitivity = padPrefs.getFloat("sensitivity", 1f).coerceIn(.5f, 2f),
+        protectPlayback = padPrefs.getBoolean("protectPlayback", true),
+    )))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     /** Whether the media notification's service has been asked to run. */
@@ -767,41 +761,58 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     // -------------------------------------------------- touch-surface stream
 
-    private data class TouchSample(val x: Int, val y: Int, val phase: TouchPhase)
+    private data class PadEvent(val target: AppleTvRemote?, val action: PadAction, val clockOffset: Long)
 
-    fun touch(x: Int, y: Int, phase: TouchPhase) {
-        touchInput.trySend(TouchSample(x, y, phase))
+    /** Bind the whole gesture to one connection, even if a reconnect happens mid-drag. */
+    internal fun padSender(): (PadAction) -> Unit {
+        val target = remote
+        // Map Android uptime samples onto the protocol clock once per gesture.
+        val offset = System.nanoTime() - SystemClock.uptimeMillis() * 1_000_000
+        return { action -> padInput.trySend(PadEvent(target, action, offset)) }
     }
 
-    /**
-     * A swipe is a stream of touch samples that must reach the device in order —
-     * Press, then Holds, then Release — so they go through a channel drained by
-     * a single consumer rather than one coroutine per sample. Hold samples are
-     * lightly throttled to ~12 ms since the coordinates are absolute and the
-     * wire does not need more.
-     */
+    /** One writer orders HID keys and touches. Never replay a partial gesture on a new session. */
     private fun drainTouchInput() {
         netScope.launch {
-            var lastHoldNanos = 0L
-            for (sample in touchInput) {
-                if (sample.phase == TouchPhase.HOLD) {
-                    val now = System.nanoTime()
-                    if (now - lastHoldNanos < 12_000_000L) continue
-                    lastHoldNanos = now
+            for ((target, action, offset) in padInput) {
+                if (target !== remote || state.value.screen !is Screen.Remote) continue
+                try {
+                    if (target == null || !target.isConnected) {
+                        if (action is PadAction.Tap || action is PadAction.Down ||
+                            action is PadAction.Touch && action.phase == TouchPhase.PRESS
+                        ) {
+                            val fresh = reconnect() ?: continue
+                            // A held key cannot be replayed without its eventual release.
+                            if (action is PadAction.Tap) fresh.press(action.key)
+                            if (action is PadAction.Down) fresh.press(action.key)
+                        }
+                        continue
+                    }
+                    when (action) {
+                        is PadAction.Tap -> target.press(action.key)
+                        is PadAction.Down -> target.buttonDown(action.key)
+                        is PadAction.Up -> target.buttonUp(action.key)
+                        is PadAction.Touch -> {
+                            val sample = offset + action.timeMs * 1_000_000
+                            // Only synthetic edge stops can lie ahead of real time.
+                            val wait = (sample - System.nanoTime()) / 1_000_000
+                            if (wait > 0) delay(wait)
+                            if (target === remote) target.touch(action.x, action.y, action.phase, sample)
+                        }
+                    }
+                } catch (e: Exception) {
+                    // An individual request timeout must not kill the input worker.
+                    currentCoroutineContext().ensureActive()
+                    if (target !== remote || state.value.screen !is Screen.Remote) continue
+                    if (isConnectionLost(e)) {
+                        reconnect()
+                    } else {
+                        _state.update { it.copy(error = friendlyError(e)) }
+                    }
                 }
-                val r = remote ?: continue
-                runCatching { r.touch(sample.x, sample.y, sample.phase) }
             }
         }
     }
-
-    /** Held select: down on the long-press timeout, up when the finger lifts. */
-    fun selectDown() = command { buttonDown(Button.SELECT) }
-    fun selectUp() = command { buttonUp(Button.SELECT) }
-
-    /** Rim direction held down/up; tvOS repeats a held direction itself. */
-    fun padDirectionDown(button: Button) = command { buttonDown(button) }
-    fun padDirectionUp(button: Button) = command { buttonUp(button) }
 
     /**
      * Nudge a sleeping Apple TV. A bare Companion session — connect,
@@ -874,7 +885,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setPadMode(mode: PadMode) = _state.update { it.copy(padMode = mode) }
+    fun setPadSettings(settings: PadSettings) {
+        _state.update { it.copy(padSettings = settings) }
+        padPrefs.edit()
+            .putFloat("sensitivity", settings.sensitivity)
+            .putBoolean("protectPlayback", settings.protectPlayback)
+            .apply()
+    }
 
     fun toggleKeyboard() {
         val opening = !_state.value.keyboardOpen

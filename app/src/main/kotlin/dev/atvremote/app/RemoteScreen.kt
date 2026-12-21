@@ -45,6 +45,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.material.icons.filled.Backspace
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -57,8 +62,6 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.VolumeDown
@@ -78,7 +81,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
@@ -91,7 +93,7 @@ import androidx.activity.compose.BackHandler
 import dev.atvremote.protocol.mrp.NowPlaying
 import dev.atvremote.protocol.mrp.PlaybackState
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -113,18 +115,18 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import dev.atvremote.protocol.companion.AppInfo
 import dev.atvremote.protocol.companion.Button
-import dev.atvremote.protocol.companion.TouchAcceleration
-import dev.atvremote.protocol.companion.TouchPhase
 import dev.atvremote.protocol.discovery.AppleTvDevice
 import kotlinx.coroutines.delay
-import kotlin.math.abs
 import kotlin.math.absoluteValue
-import kotlin.math.hypot
 
 // combinedClickable, for the power button's tap-versus-hold split.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
+    var padOptions by remember { mutableStateOf(false) }
+    if (padOptions) {
+        PadSettingsDialog(state.padSettings, vm::setPadSettings) { padOptions = false }
+    }
     var showApps by remember { mutableStateOf(false) }
     // The system back button folds the app drawer away before it ever gets a
     // chance to leave the remote itself.
@@ -182,6 +184,16 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Icon(
+                Icons.Default.Tune,
+                contentDescription = stringResource(R.string.pad_settings),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable { padOptions = true }
+                    .padding(8.dp),
+            )
             Icon(
                 Icons.Default.Keyboard,
                 contentDescription = stringResource(R.string.cd_keyboard),
@@ -278,19 +290,11 @@ fun RemoteScreen(device: AppleTvDevice, state: UiState, vm: RemoteViewModel) {
             ) {
                 TouchPad(
                     modifier = Modifier.fillMaxSize(),
-                    onDirectionDown = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        vm.padDirectionDown(it)
-                    },
-                    onDirectionUp = { vm.padDirectionUp(it) },
-                    onSelect = {
-                        // OK commits the focused field: fold the panel with it.
-                        if (state.keyboardOpen) vm.toggleKeyboard()
-                        vm.press(Button.SELECT)
-                    },
-                    onSelectDown = { vm.selectDown() },
-                    onSelectUp = { vm.selectUp() },
-                    onTouch = { x, y, phase -> vm.touch(x, y, phase) },
+                    settings = state.padSettings,
+                    playing = state.nowPlaying?.playbackState in setOf(
+                        PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.SEEKING,
+                    ),
+                    vm = vm,
                 )
             }
             }
@@ -365,31 +369,23 @@ private fun VolumeRow(vm: RemoteViewModel) {
     }
 }
 
-/**
- * The Siri Remote's click pad as one surface, and the whole surface is live.
- *
- * Gesture classification is positional:
- *  - a tap inside the centre circle selects; holding it is the long press
- *    that opens context menus
- *  - a tap on the rim steers by the dominant axis of the tap position, which
- *    gives every direction a quadrant-sized target
- *  - a drag anywhere streams real touch samples (Press, accelerated Holds,
- *    Release) so momentum scrolling behaves like the hardware remote
- *
- * tvOS repeats a held direction itself, so rim holds send the direction once.
- * The chevrons and the centre circle are visual affordances only.
- */
+/** Sample the current dimensions and playback guard once per gesture. */
 @Composable
 private fun TouchPad(
-    modifier: Modifier = Modifier,
-    onDirectionDown: (Button) -> Unit,
-    onDirectionUp: (Button) -> Unit,
-    onSelect: () -> Unit,
-    onSelectDown: () -> Unit,
-    onSelectUp: () -> Unit,
-    onTouch: (x: Int, y: Int, phase: TouchPhase) -> Unit,
+    modifier: Modifier,
+    settings: PadSettings,
+    playing: Boolean,
+    vm: RemoteViewModel,
 ) {
     val haptics = LocalHapticFeedback.current
+    val guard by rememberUpdatedState(playing)
+    val select = stringResource(R.string.pad_select)
+    val directions = listOf(
+        Button.UP to stringResource(R.string.cd_up),
+        Button.DOWN to stringResource(R.string.cd_down),
+        Button.LEFT to stringResource(R.string.cd_left),
+        Button.RIGHT to stringResource(R.string.cd_right),
+    )
 
     BoxWithConstraints(
         modifier = modifier,
@@ -404,156 +400,55 @@ private fun TouchPad(
                 .height(side)
                 .clip(RoundedCornerShape(28.dp))
                 .background(MaterialTheme.colorScheme.surface)
-                .pointerInput(Unit) {
-                    val centre = 500f
-                    // Frac is measured against a fixed 300 dp reference pad —
-                    // the size the sensitivity curve was tuned on — not against
-                    // this surface. The surface changes shape with the layout,
-                    // and a small one would amplify finger tremor into focus
-                    // jumps.
-                    val refPx = 300.dp.toPx()
-                    // A touch more generous than the visual circle (0.30):
-                    // taps near its edge are still selects, and the rim
-                    // chevrons sit far enough out to stay directional.
-                    val centreRadius = minOf(size.width, size.height) * 0.38f
-
-                    fun direction(pos: Offset) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val dx = pos.x - size.width / 2f
-                        val dy = pos.y - size.height / 2f
-                        val button = if (abs(dx) > abs(dy)) {
-                            if (dx > 0) Button.RIGHT else Button.LEFT
-                        } else {
-                            if (dy > 0) Button.DOWN else Button.UP
-                        }
-                        onDirectionDown(button)
-                        onDirectionUp(button)
+                .semantics {
+                    role = Role.Button
+                    onClick(select) { vm.padSender()(PadAction.Tap(Button.SELECT)); true }
+                    onLongClick { vm.hold(Button.SELECT); true }
+                    customActions = directions.map { (key, label) ->
+                        CustomAccessibilityAction(label) { vm.padSender()(PadAction.Tap(key)); true }
                     }
-
+                }
+                .pointerInput(settings, vm) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         val start = down.position
-                        // Deliberately larger than the system touch slop: a
-                        // tap whose finger drifts a few dp must not turn into
-                        // a micro-swipe — in video players even a tiny
-                        // horizontal swipe skips ±10 seconds, which read as
-                        // mysterious rewinds on centre taps.
-                        // Rim vs centre is decided on touch-down, so rim
-                        // presses respond the instant the finger lands.
-                        val centreDown = run {
-                            val dx = start.x - size.width / 2f
-                            val dy = start.y - size.height / 2f
-                            hypot(dx, dy) < centreRadius
-                        }
-
-                        // Rim presses hold the HID key down, so tvOS
-                        // repeats the direction for as long as the finger
-                        // stays; the response is instantaneous.
-                        var rimDirection: Button? = null
-                        if (!centreDown) {
-                            val dir = run {
-                                val dx = start.x - size.width / 2f
-                                val dy = start.y - size.height / 2f
-                                if (abs(dx) > abs(dy)) {
-                                    if (dx > 0) Button.RIGHT else Button.LEFT
-                                } else {
-                                    if (dy > 0) Button.DOWN else Button.UP
-                                }
+                        val key = padKey(start.x, start.y, size.width.toFloat(), size.height.toFloat())
+                        val sender = vm.padSender()
+                        val gesture = PadGesture(key, down.uptimeMillis, settings, guard) { action ->
+                            sender(action)
+                            if (action is PadAction.Tap || action is PadAction.Down) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
-                            onDirectionDown(dir)
-                            rimDirection = dir
                         }
-
-                        var drag = false
-                        var tap = false
-                        var holdSelect = false
-                        var upPos = start
-
-                        var vx = centre
-                        var vy = centre
-                        var lastPos = start
-                        var lastTime = down.uptimeMillis
-
-                        fun advance(pos: Offset, time: Long) {
-                            val dt = (time - lastTime).coerceAtLeast(1L) / 1000f
-                            val fracX = (pos.x - lastPos.x) / refPx
-                            val fracY = (pos.y - lastPos.y) / refPx
-                            val speed = hypot(fracX, fracY) / dt
-                            val gain = TouchAcceleration.gain(speed)
-                            vx = (vx + fracX * 1000f * gain * HORIZONTAL_SENSITIVITY)
-                                .coerceIn(0f, 1000f)
-                            vy = (vy + fracY * 1000f * gain * VERTICAL_SENSITIVITY)
-                                .coerceIn(0f, 1000f)
-                            lastPos = pos
-                            lastTime = time
-                            onTouch(vx.toInt(), vy.toInt(), TouchPhase.HOLD)
+                        down.consume()
+                        var ended = false
+                        var time = down.uptimeMillis
+                        fun handle(event: PointerEvent) {
+                            val change = event.changes.singleOrNull()
+                            if (change == null || change.id != down.id || change.isConsumed) {
+                                ended = true
+                                return
+                            }
+                            time = change.uptimeMillis
+                            val delta = (change.position - start) / density
+                            gesture.move(delta.x, delta.y, time)
+                            change.consume()
+                            if (!change.pressed) {
+                                gesture.finish(time)
+                                ended = true
+                            }
                         }
-
-                        // Phase 1: for centre touches, wait for up (tap), the
-                        // long-press timeout (held select), or movement (drag).
-                        if (centreDown) {
-                            val finished = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (change.changedToUp()) { tap = true; upPos = change.position; break }
-                                    if ((change.position - start).getDistance() > CENTRE_COMMIT_DP.dp.toPx()) { drag = true; break }
-                                    change.consume()
-                                }
+                        try {
+                            val timeout = gesture.holdDelay(viewConfiguration.longPressTimeoutMillis)
+                            val decided = withTimeoutOrNull(timeout) {
+                                while (!ended && gesture.pending) handle(awaitPointerEvent())
                                 true
                             }
-                            if (finished == null) {
-                                holdSelect = true
-                                onSelectDown()
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (change.changedToUp()) { upPos = change.position; break }
-                                    change.consume()
-                                }
-                            }
-                        } else {
-                            // Rim: the direction is already held down; a
-                            // movement past the slop hands the gesture over to
-                            // a swipe.
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (change.changedToUp()) { tap = true; upPos = change.position; break }
-                                if ((change.position - start).getDistance() > RIM_COMMIT_DP.dp.toPx()) { drag = true; break }
-                                change.consume()
-                            }
-                        }
-
-                        if (drag) {
-                            if (rimDirection != null) onDirectionUp(rimDirection)
-                            onTouch(500, 500, TouchPhase.PRESS)
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                advance(change.position, change.uptimeMillis)
-                                if (change.changedToUp()) break
-                                change.consume()
-                            }
-                            onTouch(vx.toInt(), vy.toInt(), TouchPhase.RELEASE)
-                        } else {
-                            when {
-                                holdSelect -> onSelectUp()
-                                centreDown && tap -> {
-                                    // Classify by the midpoint of the gesture:
-                                    // a tap that drifts a little is still a
-                                    // select unless it clearly left the centre.
-                                    val mid = Offset(
-                                        (start.x + upPos.x) / 2f,
-                                        (start.y + upPos.y) / 2f,
-                                    )
-                                    val dx = mid.x - size.width / 2f
-                                    val dy = mid.y - size.height / 2f
-                                    if (hypot(dx, dy) < centreRadius) onSelect()
-                                    else direction(mid)
-                                }
-                                else -> onDirectionUp(rimDirection ?: return@awaitEachGesture)
-                            }
+                            if (decided == null) gesture.hold()
+                            while (!ended) handle(awaitPointerEvent())
+                        } finally {
+                            // Includes keyboard/drawer transitions, multi-touch and system cancellation.
+                            gesture.finish(time, cancelled = true)
                         }
                     }
                 },
@@ -622,57 +517,6 @@ private fun Modifier.repeatOnHold(
             if (!change.pressed) break
             change.consume()
         }
-    }
-}
-
-// Both axes 1:1 against the 300 dp reference pad, so the same finger travel
-// moves the focus the same distance whichever way you swipe.
-private const val HORIZONTAL_SENSITIVITY = 1.0f
-private const val VERTICAL_SENSITIVITY = 1.0f
-
-/**
- * How far the finger must travel before a gesture commits as a swipe. Below
- * it everything is a tap — the gate that keeps tap drift from becoming a
- * micro-swipe (which video players read as a +-10 second skip).
- */
-private const val RIM_COMMIT_DP = 40
-
-/**
- * Centre taps get a larger allowance: the pad shrinks while the now-playing
- * card is up, and a tap near the small circle's edge must still be a select —
- * a rim misread there plays as a 10 second skip in the player.
- */
-private const val CENTRE_COMMIT_DP = 60
-
-/**
- * One rim arrow: a tap target sitting in the ring between the pad edge and the
- * touch surface, sized as a fraction of the pad so it stays inside the ring.
- */
-@Composable
-private fun RimDirection(
-    button: Button,
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-    iconSize: Dp,
-    description: String,
-    onDirection: (Button) -> Unit,
-) {
-    val haptics = LocalHapticFeedback.current
-    Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .clickable {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onDirection(button)
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = description,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(iconSize),
-        )
     }
 }
 

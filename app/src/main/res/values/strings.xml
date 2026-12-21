@@ -39,6 +39,13 @@
     <string name="volume_percent">Volume %1$d%%</string>
 
     <!-- Pad and transport -->
+    <string name="pad_settings">Touchpad settings</string>
+    <string name="pad_swipe_hint">Swipe anywhere, tap the rim to move one step, or hold the centre for more options.</string>
+    <string name="pad_sensitivity">Swipe sensitivity · %1$d%%</string>
+    <string name="pad_protect">Prevent accidental seeks</string>
+    <string name="pad_protect_hint">Require a longer horizontal swipe when Now Playing reports playback or pause.</string>
+    <string name="pad_reset">Restore defaults</string>
+    <string name="pad_select">Select</string>
     <string name="cd_up">Up</string>
     <string name="cd_down">Down</string>
     <string name="cd_left">Left</string>

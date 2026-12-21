@@ -106,6 +106,7 @@ class AppleTvRemote(
     private var heartbeatJob: Job? = null
     private var sessionId: Long = 0
     private var touchBaseNanos: Long = System.nanoTime()
+    private var lastTouchNanos = -1L
 
     val isConnected: Boolean get() = client.isConnected
 
@@ -214,6 +215,7 @@ class AppleTvRemote(
 
     private suspend fun touchStart() {
         touchBaseNanos = System.nanoTime()
+        lastTouchNanos = -1L
         client.request("_touchStart", mapOf("_height" to 1000.0, "_tFl" to 0, "_width" to 1000.0))
     }
 
@@ -321,11 +323,15 @@ class AppleTvRemote(
     // -------------------------------------------------------- touch surface
 
     /** Send a single touch sample; coordinates are in a 0..1000 space. */
-    fun touch(x: Int, y: Int, phase: TouchPhase) {
+    @Synchronized
+    fun touch(x: Int, y: Int, phase: TouchPhase, sampleNanos: Long = System.nanoTime()) {
+        // Preserve the input timeline when the writer is busy. Multiple
+        // phases can share a millisecond, but wire timestamps must increase.
+        lastTouchNanos = maxOf(lastTouchNanos + 1, sampleNanos - touchBaseNanos)
         client.sendEvent(
             "_hidT",
             mapOf(
-                "_ns" to (System.nanoTime() - touchBaseNanos),
+                "_ns" to lastTouchNanos,
                 "_tFg" to 1,
                 "_cx" to x.coerceIn(0, 1000),
                 "_tPh" to phase.code,
