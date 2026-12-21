@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -20,25 +22,46 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      # A per-run self-signed keystore: the artifact is installable and R8
-      # keeps it at a few MB. Signature differs between runs, so updating an
-      # existing install needs one uninstall first.
-      - name: Generate CI signing keystore
+      - name: Test and build unsigned release
+        run: ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+
+      # Only the signing step receives the keystore. Never generate a fallback certificate.
+      - name: Sign and verify APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        shell: bash
         run: |
-          keytool -genkeypair -v -keystore app/ci-release.keystore \
-            -alias atvremote -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass ci-build-pass -keypass ci-build-pass \
-            -dname "CN=Apple TV Remote CI"
-          printf 'storeFile=ci-release.keystore\nstorePassword=ci-build-pass\nkeyAlias=atvremote\nkeyPassword=ci-build-pass\n' > keystore.properties
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Missing signing keystore}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing signing password}"
+          dir=app/build/outputs/apk/release
+          version=$(jq -er '.elements[0].versionName' "$dir/output-metadata.json")
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version"
+            exit 1
+          fi
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/atv.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset ANDROID_KEYSTORE_BASE64
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          apk="AppleTV-Remote-v$version.apk"
+          "$signer" sign --ks "$key" --ks-key-alias atvremote --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --out "$apk" "$dir/app-release-unsigned.apk"
+          unset ANDROID_KEYSTORE_PASSWORD
+          "$signer" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/signature.txt"
+          # Pin the certificate for this fork so a mistaken secret rotation fails before publication.
+          if [[ "$GITHUB_REPOSITORY" == "nbzz/AppleTV-Remote" ]]; then
+            grep -Fxi "Signer #1 certificate SHA-256 digest: 7dabb3feb20fb40a0c5b2ddd9ffb3004d099e4bd445fb39db5bab955721f11b7" "$RUNNER_TEMP/signature.txt"
+          fi
 
-      - name: Build release APK (R8-minified)
-        run: ./gradlew :app:assembleRelease --stacktrace
-
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk AppleTV-Remote-${GITHUB_REF_NAME}.apk
-
+      # A manual run is a signing check only. Publishing requires a matching version tag.
       - name: Attach APK to the release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: AppleTV-Remote-*.apk
+          fail_on_unmatched_files: true
           generate_release_notes: true

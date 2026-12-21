@@ -40,7 +40,13 @@ Works with modern Apple TVs, where older DMAP-based remote apps no longer do.
   a scrubber and available track controls in the shade and on the lock screen.
   With no active media, a quiet connection notification opens the remote.
 
-## What's changed
+## What's changed in 2.1
+
+- The media card keeps the original artwork proportions and groups available controls
+  beside the poster. Missing covers get up to two retries.
+- The remote and notifications discard stale commands after reconnecting or switching
+  media. Text entry checks the active TV input session before sending.
+- The remote checks the connection after waking or changing networks.
 
 - The D-pad and trackpad are merged into one Siri-Remote-style pad: directional
   buttons on the rim, a touch surface in the middle, and the whole surface is
@@ -62,6 +68,11 @@ Works with modern Apple TVs, where older DMAP-based remote apps no longer do.
 
 Download the latest APK from [Releases](../../releases) and install it. You
 will need to allow installation from unknown sources.
+
+This fork uses a stable release certificate starting with **2.1**. To switch from
+a temporary CI signature or a debug build, uninstall the old APK, install the
+release and pair again. Future releases signed with the same certificate can
+update in place.
 
 Requires **Android 8.0 (API 26)** or newer, on the same Wi-Fi network as the
 Apple TV.

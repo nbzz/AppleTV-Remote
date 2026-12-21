@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -21,17 +24,15 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # Conformance tests are the meaningful gate: they check the crypto and
-      # wire format byte-for-byte against reference vectors.
-      - name: Protocol conformance tests
-        run: ./gradlew :protocol:test
-
-      - name: Build debug APK
-        run: ./gradlew :app:assembleDebug
+      - name: Test protocol and app, run lint and build debug APK
+        run: ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --continue
 
       - name: Upload test report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: test-report
-          path: protocol/build/reports/tests/test/
+          path: |
+            protocol/build/reports/tests/test/
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.*
