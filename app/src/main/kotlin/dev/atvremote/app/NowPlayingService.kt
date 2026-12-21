@@ -6,8 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaMetadata
 import android.media.VolumeProvider
 import android.media.session.MediaSession
@@ -37,11 +35,7 @@ class NowPlayingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var session: MediaSession
 
-    /** Decoded artwork, kept until the bytes change, since decoding is not cheap. */
-    private var artwork: Bitmap? = null
-
     private val nothingPlaying: String get() = getString(R.string.nothing_playing)
-    private var artworkBytes = -1
 
     private var volumeProvider: VolumeProvider? = null
 
@@ -61,8 +55,8 @@ class NowPlayingService : Service() {
                 override fun onPause() = NotificationBridge.send(RemoteCommand.PlayPause)
                 override fun onRewind() = NotificationBridge.send(RemoteCommand.Skip(-SKIP))
                 override fun onFastForward() = NotificationBridge.send(RemoteCommand.Skip(SKIP))
-                override fun onSkipToPrevious() = NotificationBridge.send(RemoteCommand.Skip(-SKIP))
-                override fun onSkipToNext() = NotificationBridge.send(RemoteCommand.Skip(SKIP))
+                override fun onSkipToPrevious() = NotificationBridge.send(RemoteCommand.Previous)
+                override fun onSkipToNext() = NotificationBridge.send(RemoteCommand.Next)
                 override fun onSeekTo(pos: Long) =
                     NotificationBridge.send(RemoteCommand.SeekTo(pos / 1000.0))
             })
@@ -86,6 +80,8 @@ class NowPlayingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> NotificationBridge.send(RemoteCommand.PlayPause)
+            ACTION_PREVIOUS -> NotificationBridge.send(RemoteCommand.Previous)
+            ACTION_NEXT -> NotificationBridge.send(RemoteCommand.Next)
             ACTION_REWIND -> NotificationBridge.send(RemoteCommand.Skip(-SKIP))
             ACTION_FORWARD -> NotificationBridge.send(RemoteCommand.Skip(SKIP))
         }
@@ -107,18 +103,11 @@ class NowPlayingService : Service() {
 
     /** Push the snapshot into the session, which is what the shade reads. */
     private fun apply(snapshot: NowPlayingSnapshot) {
-        if (snapshot.artwork?.size != artworkBytes) {
-            artworkBytes = snapshot.artwork?.size ?: -1
-            artwork = snapshot.artwork?.let {
-                runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull()
-            }
-        }
-
         val metadata = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, snapshot.title ?: nothingPlaying)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, snapshot.artist ?: snapshot.deviceName)
             .putString(MediaMetadata.METADATA_KEY_ALBUM, snapshot.album)
-            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork)
+            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, snapshot.artwork)
         // A duration only means something alongside a position; without one the
         // system hides the scrubber, which beats drawing a bar that cannot move.
         snapshot.duration?.let {
@@ -129,6 +118,8 @@ class NowPlayingService : Service() {
         var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_REWIND or
             PlaybackState.ACTION_FAST_FORWARD
+        if (snapshot.canPrevious) actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        if (snapshot.canNext) actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
         // Both halves are needed: seeking is relative to the current playhead,
         // so advertising it without one gives the shade a scrubber whose every
         // drag is silently discarded.
@@ -146,7 +137,7 @@ class NowPlayingService : Service() {
                         ?: PlaybackState.PLAYBACK_POSITION_UNKNOWN,
                     // The shade runs the scrubber forward from here itself, so
                     // it animates between the updates the Apple TV sends.
-                    if (snapshot.playing) 1f else 0f,
+                    snapshot.rate,
                 )
                 .build()
         )
@@ -191,6 +182,10 @@ class NowPlayingService : Service() {
 
     private fun notification(snapshot: NowPlayingSnapshot?): Notification {
         val playing = snapshot?.playing == true
+        // Older Android versions render up to five actions. Keep play in
+        // the middle and prefer track navigation in the three compact slots.
+        val playIndex = if (snapshot?.canPrevious == true) 2 else 1
+        val lastIndex = playIndex + if (snapshot?.canNext == true) 2 else 1
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(snapshot?.title ?: nothingPlaying)
@@ -203,8 +198,12 @@ class NowPlayingService : Service() {
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2)
+                    .setShowActionsInCompactView(0, playIndex, lastIndex)
             )
+        if (snapshot?.canPrevious == true) {
+            builder.addAction(action(R.drawable.ic_media_previous, getString(R.string.previous_track), ACTION_PREVIOUS))
+        }
+        builder
             .addAction(action(R.drawable.ic_media_rewind, getString(R.string.skip_back), ACTION_REWIND))
             .addAction(
                 action(
@@ -215,8 +214,11 @@ class NowPlayingService : Service() {
             )
             .addAction(action(R.drawable.ic_media_forward, getString(R.string.skip_forward), ACTION_FORWARD))
 
+        if (snapshot?.canNext == true) {
+            builder.addAction(action(R.drawable.ic_media_next, getString(R.string.next_track), ACTION_NEXT))
+        }
         snapshot?.deviceName?.let { builder.setSubText(it) }
-        artwork?.let { builder.setLargeIcon(it) }
+        snapshot?.artwork?.let { builder.setLargeIcon(it) }
         return builder.build()
     }
 
@@ -265,6 +267,8 @@ class NowPlayingService : Service() {
         private const val VOLUME_STEPS = 20
 
         private const val ACTION_PLAY_PAUSE = "dev.atvremote.app.PLAY_PAUSE"
+        private const val ACTION_PREVIOUS = "dev.atvremote.app.PREVIOUS"
+        private const val ACTION_NEXT = "dev.atvremote.app.NEXT"
         private const val ACTION_REWIND = "dev.atvremote.app.REWIND"
         private const val ACTION_FORWARD = "dev.atvremote.app.FORWARD"
     }

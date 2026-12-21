@@ -31,9 +31,11 @@ Works with modern Apple TVs, where older DMAP-based remote apps no longer do.
   the same thing from the lock screen, with a reply field you can type straight
   into
 - **Now playing** — title, artist, artwork and playback state in a card with a
-  scrubber you can drag to seek, 10-second skips and volume
-- **Media notification** — the same controls in the notification shade and on
-  the lock screen, so the phone need not be unlocked to use them
+  draggable scrubber, 10-second skips and previous/next track buttons.
+  Controls the player reports as unavailable are dimmed. The video app
+  determines whether track controls change episodes.
+- **Media notification** — track controls are also available to Android in
+  the notification shade and on the lock screen. Android chooses which buttons to show.
 
 ## What's changed
 

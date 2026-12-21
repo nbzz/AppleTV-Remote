@@ -43,6 +43,8 @@
     <string name="home">主屏幕</string>
     <string name="volume_down">音量减</string>
     <string name="volume_up">音量加</string>
+    <string name="previous_track">上一曲</string>
+    <string name="next_track">下一曲</string>
     <string name="skip_back">快退 10 秒</string>
     <string name="skip_forward">快进 10 秒</string>
 

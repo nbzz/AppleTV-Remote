@@ -207,75 +207,21 @@ class Ap2Session(
 
         if (state.has(Mrp.STATE_PLAYBACK_STATE)) {
             entry = entry.copy(
-                playbackState = PlaybackState.from(state.varint(Mrp.STATE_PLAYBACK_STATE))
+                playbackState = PlaybackState.from(state.varint(Mrp.STATE_PLAYBACK_STATE)),
+                // A state-only resume may follow a zero-rate pause.
+                playbackRate = entry.playbackRate.takeIf { it > 0.0 } ?: 1.0,
             )
         }
         state.string(Mrp.STATE_DISPLAY_NAME)?.let { entry = entry.copy(appName = it) }
 
-        // nowPlayingInfo is rarely populated in practice; real track metadata
-        // travels in the playback queue's content items.
-        state.message(Mrp.STATE_NOW_PLAYING_INFO)?.let { info ->
-            entry = entry.copy(
-                title = info.string(Mrp.NP_TITLE) ?: entry.title,
-                artist = info.string(Mrp.NP_ARTIST) ?: entry.artist,
-                album = info.string(Mrp.NP_ALBUM) ?: entry.album,
-                duration = info.double(Mrp.NP_DURATION) ?: entry.duration,
-                elapsedTime = info.double(Mrp.NP_ELAPSED) ?: entry.elapsedTime,
-            )
-        }
-
-        state.message(Mrp.STATE_PLAYBACK_QUEUE)?.let { queue ->
-            val items = queue.messages(Mrp.QUEUE_CONTENT_ITEMS)
-            val index = (queue.varint(Mrp.QUEUE_LOCATION) ?: 0L).toInt()
-            // The title from before this message: the nowPlayingInfo branch
-            // above may already have written the new one, which would hide the
-            // track change from the guard in applyContentItem.
-            val priorTitle = clients[bundleId]?.title
-            items.getOrNull(index)?.let { entry = applyContentItem(entry, it, priorTitle) }
-        }
+        val queue = state.message(Mrp.STATE_PLAYBACK_QUEUE)
+        val index = queue?.varint(Mrp.QUEUE_LOCATION)?.toInt() ?: 0
+        val item = queue?.messages(Mrp.QUEUE_CONTENT_ITEMS)?.getOrNull(index)
+        entry = entry.mergeMedia(item, state.message(Mrp.STATE_NOW_PLAYING_INFO))
 
         clients[bundleId] = entry
         Log.d { "setState bundle=$bundleId active=$activeBundleId -> ${entry.describe()}" }
         if (bundleId == activeBundleId || activeBundleId == null) publish(entry)
-    }
-
-    private fun applyContentItem(
-        current: NowPlaying,
-        item: ProtoMessage,
-        priorTitle: String?,
-    ): NowPlaying {
-        var updated = current
-        item.bytes(Mrp.CI_ARTWORK_DATA)
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { updated = updated.copy(artwork = it) }
-
-        val metadata = item.message(Mrp.CI_METADATA) ?: return updated
-        val title = metadata.string(Mrp.META_TITLE)
-
-        // A different item invalidates the playhead. Carrying the old one over
-        // would leave the scrubber showing the previous track's position until
-        // the device volunteers a fresh timing update, which it need not do
-        // until playback state next changes.
-        if (title != null && priorTitle != null && title != priorTitle) {
-            updated = updated.copy(duration = null, elapsedTime = null)
-        }
-
-        val duration = metadata.double(Mrp.META_DURATION) ?: updated.duration
-
-        // A value that cannot be a playhead is dropped: live streams report no
-        // duration, and a stale elapsed time would draw a scrubber that lies.
-        val elapsed = metadata.double(Mrp.META_ELAPSED)
-            ?.takeIf { it.isFinite() && it >= 0 && (duration == null || it <= duration) }
-        Log.d { "content item $metadata elapsed=$elapsed duration=$duration" }
-
-        return updated.copy(
-            title = title ?: updated.title,
-            artist = metadata.string(Mrp.META_TRACK_ARTIST)
-                ?: metadata.string(Mrp.META_SUBTITLE) ?: updated.artist,
-            album = metadata.string(Mrp.META_ALBUM) ?: updated.album,
-            duration = duration,
-            elapsedTime = elapsed ?: updated.elapsedTime,
-        )
     }
 
     private fun applyActiveClient(message: ProtoMessage?) {
@@ -294,10 +240,7 @@ class Ap2Session(
     private fun applyContentItems(update: ProtoMessage?) {
         if (update == null) return
         val bundleId = activeBundleId ?: return
-        var entry = clients[bundleId] ?: NowPlaying()
-        for (item in update.messages(1)) {
-            entry = applyContentItem(entry, item, entry.title)
-        }
+        val entry = (clients[bundleId] ?: NowPlaying()).mergeContentUpdate(update, bundleId)
         clients[bundleId] = entry
         publish(entry)
     }

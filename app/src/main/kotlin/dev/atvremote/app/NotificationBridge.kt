@@ -1,5 +1,6 @@
 package dev.atvremote.app
 
+import android.graphics.Bitmap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,13 +12,16 @@ import kotlinx.coroutines.flow.asStateFlow
  * knowing about screens or pairing, and the playhead has to be sampled at a
  * known instant to be useful to the system's scrubber.
  */
-class NowPlayingSnapshot(
+data class NowPlayingSnapshot(
     val deviceName: String,
     /** Null while connected with nothing playing. */
     val title: String?,
     val artist: String?,
     val album: String?,
-    val artwork: ByteArray?,
+    val artwork: Bitmap?,
+    val canPrevious: Boolean,
+    val canNext: Boolean,
+    val rate: Float,
     val playing: Boolean,
     /** Playhead in seconds when this snapshot was taken. */
     val position: Double?,
@@ -25,20 +29,7 @@ class NowPlayingSnapshot(
     val duration: Double?,
     /** Level in 0..1, or null when the Apple TV cannot route volume. */
     val volume: Double?,
-) {
-    // Artwork is compared by size, as elsewhere: the bytes are large and a
-    // fresh decode of identical artwork is wasted work.
-    override fun equals(other: Any?): Boolean =
-        other is NowPlayingSnapshot && deviceName == other.deviceName &&
-            title == other.title && artist == other.artist && album == other.album &&
-            playing == other.playing && position == other.position &&
-            duration == other.duration && volume == other.volume &&
-            (artwork?.size ?: 0) == (other.artwork?.size ?: 0)
-
-    override fun hashCode(): Int =
-        listOf(deviceName, title, artist, album, playing, position, duration, volume)
-            .hashCode()
-}
+)
 
 /** What a notification can ask the Apple TV to do. */
 sealed interface RemoteCommand {
@@ -46,6 +37,8 @@ sealed interface RemoteCommand {
     data class SendText(val text: String) : RemoteCommand
 
     data object PlayPause : RemoteCommand
+    data object Previous : RemoteCommand
+    data object Next : RemoteCommand
     data class Skip(val seconds: Double) : RemoteCommand
     data class SeekTo(val seconds: Double) : RemoteCommand
     data class SetVolume(val level: Double) : RemoteCommand

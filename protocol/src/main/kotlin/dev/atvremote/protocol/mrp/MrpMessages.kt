@@ -56,7 +56,12 @@ object Mrp {
     const val NP_ELAPSED = 4
     const val NP_TITLE = 9
 
+    // UpdateContentItemMessage
+    const val UPDATE_ITEMS = 1
+    const val UPDATE_PLAYER_PATH = 2
+
     // ContentItem / ContentItemMetadata
+    const val CI_IDENTIFIER = 1
     const val CI_METADATA = 2
     const val CI_ARTWORK_DATA = 3
     const val META_TITLE = 1
@@ -69,6 +74,8 @@ object Mrp {
     // ContentItemMetadata rather than inferring.
     const val META_ELAPSED = 35
     const val META_DURATION = 14
+    const val META_PLAYBACK_RATE = 39
+    const val META_ELAPSED_TIMESTAMP = 74
 
     /**
      * DEVICE_INFO must be the very first message sent; the device stays silent
@@ -151,6 +158,8 @@ data class NowPlaying(
     val duration: Double? = null,
     val elapsedTime: Double? = null,
     val artwork: ByteArray? = null,
+    val itemId: String? = null,
+    val playbackRate: Double = 1.0,
 ) {
     val isActive: Boolean
         get() = title != null || artist != null || playbackState != PlaybackState.UNKNOWN
@@ -189,8 +198,9 @@ data class NowPlaying(
             album == other.album && appName == other.appName &&
             playbackState == other.playbackState &&
             duration == other.duration && elapsedTime == other.elapsedTime &&
-            (artwork?.size ?: 0) == (other.artwork?.size ?: 0)
+            itemId == other.itemId && playbackRate == other.playbackRate &&
+            artwork.contentEquals(other.artwork)
 
     override fun hashCode(): Int =
-        listOf(title, artist, album, appName, playbackState, duration, elapsedTime).hashCode()
+        listOf(title, artist, album, appName, playbackState, duration, elapsedTime, itemId, playbackRate).hashCode()
 }

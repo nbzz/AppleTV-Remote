@@ -2,6 +2,8 @@ package dev.atvremote.app
 
 import android.app.Application
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -28,6 +30,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,7 +74,8 @@ data class UiState(
     /** Playhead in seconds as of [playheadAt], or null if none is known. */
     val playhead: Double? = null,
     val playheadAt: Long = 0L,
-    val playheadAdvancing: Boolean = false,
+    val playheadRate: Double = 0.0,
+    val artwork: Bitmap? = null,
     val airplayPaired: Boolean = false,
     val nowPlayingError: String? = null,
     val reconnecting: Boolean = false,
@@ -80,7 +86,11 @@ data class UiState(
     val padMode: PadMode = PadMode.DPAD,
     val error: String? = null,
     val pairedKeys: Set<String> = emptySet(),
-)
+) {
+    // Allow a trial when the TV has not sent its capabilities yet.
+    val canPrevious get() = !reconnecting && capabilities?.previousTrack != false
+    val canNext get() = !reconnecting && capabilities?.nextTrack != false
+}
 
 /**
  * The playhead right now, carried forward from the last anchor.
@@ -88,11 +98,10 @@ data class UiState(
  * The Apple TV reports a position occasionally, not every second, so the
  * scrubber has to run the clock itself between updates.
  */
-fun UiState.positionNow(): Double? {
+fun UiState.positionNow(nowMs: Long = SystemClock.elapsedRealtime()): Double? {
     val base = playhead ?: return null
-    if (!playheadAdvancing) return base
-    val since = (SystemClock.elapsedRealtime() - playheadAt) / 1000.0
-    return (base + since).coerceAtMost(nowPlaying?.duration ?: Double.MAX_VALUE)
+    val since = (nowMs - playheadAt).coerceAtLeast(0) / 1000.0
+    return (base + since * playheadRate).coerceAtMost(nowPlaying?.position?.second ?: Double.MAX_VALUE)
 }
 
 /**
@@ -101,22 +110,26 @@ fun UiState.positionNow(): Double? {
  * would let a metadata-only update — fresh artwork, say — rewind the scrubber
  * to a position sampled seconds ago.
  */
-fun UiState.withNowPlaying(playing: NowPlaying?): UiState {
+fun UiState.withNowPlaying(playing: NowPlaying?, nowMs: Long = SystemClock.elapsedRealtime()): UiState {
     if (playing == null) {
-        return copy(nowPlaying = null, playhead = null, playheadAdvancing = false)
+        return copy(nowPlaying = null, artwork = null, playhead = null, playheadRate = 0.0)
     }
-    val advancing = playing.playbackState == PlaybackState.PLAYING
-    val resampled = playing.elapsedTime != nowPlaying?.elapsedTime
-    if (!resampled && advancing == playheadAdvancing) return copy(nowPlaying = playing)
-    return copy(
+    val updated = copy(
         nowPlaying = playing,
-        // Falling back to the reported position matters on the first update
-        // that carries one: without it the anchor stays null, and the seek
-        // the notification offers has nothing to seek from.
-        playhead = if (resampled) playing.position?.first
-        else positionNow() ?: playing.position?.first,
-        playheadAt = SystemClock.elapsedRealtime(),
-        playheadAdvancing = advancing,
+        artwork = artwork.takeIf { playing.artwork === nowPlaying?.artwork },
+    )
+    val rate = if (playing.playbackState == PlaybackState.PLAYING) playing.playbackRate else 0.0
+    val newItem = if (playing.itemId != null && nowPlaying?.itemId != null) {
+        playing.itemId != nowPlaying.itemId
+    } else {
+        nowPlaying?.title != null && playing.title != nowPlaying.title
+    }
+    val resampled = newItem || playing.position?.first != nowPlaying?.position?.first
+    if (!resampled && rate == playheadRate) return updated
+    return updated.copy(
+        playhead = if (resampled) playing.position?.first else positionNow(nowMs),
+        playheadAt = nowMs,
+        playheadRate = rate,
     )
 }
 
@@ -165,6 +178,17 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 syncKeyboardNotification(it)
             }
         }
+        // Decode once for both the card and the system session. The protocol
+        // reuses the same byte array when the cover has not changed.
+        viewModelScope.launch {
+            state.map { it.nowPlaying?.artwork }.distinctUntilChanged().collectLatest { bytes ->
+                if (bytes == null) return@collectLatest
+                val bitmap = withContext(Dispatchers.Default) {
+                    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                }
+                _state.update { if (it.nowPlaying?.artwork === bytes) it.copy(artwork = bitmap) else it }
+            }
+        }
         drainTouchInput()
         autoConnectIfSingle()
         scan()
@@ -203,7 +227,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 title = playing?.title,
                 artist = playing?.artist,
                 album = playing?.album,
-                artwork = playing?.artwork,
+                artwork = state.artwork,
+                canPrevious = playing != null && state.canPrevious,
+                canNext = playing != null && state.canNext,
+                rate = state.playheadRate.toFloat(),
                 playing = playing?.playbackState == PlaybackState.PLAYING,
                 position = state.positionNow(),
                 duration = playing?.position?.second,
@@ -254,6 +281,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private fun handleRemoteCommand(command: RemoteCommand) {
         when (command) {
             is RemoteCommand.PlayPause -> press(Button.PLAY_PAUSE)
+            RemoteCommand.Previous -> skipToPrevious()
+            RemoteCommand.Next -> skipToNext()
             is RemoteCommand.Skip -> skip(command.seconds)
             is RemoteCommand.SeekTo -> seekTo(command.seconds)
             is RemoteCommand.SetVolume -> setVolume(command.level)
@@ -905,10 +934,18 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun launchApp(bundleId: String) = command { launchApp(bundleId) }
 
-    /** Seek relative to the current position; negative rewinds. */
     /** Long enough for tvOS to read a hold rather than a tap. */
     private val HOLD_MS = 1000L
 
+    fun skipToPrevious() {
+        if (state.value.canPrevious) command { previousTrack() }
+    }
+
+    fun skipToNext() {
+        if (state.value.canNext) command { nextTrack() }
+    }
+
+    /** Seek relative to the current position; negative rewinds. */
     fun skip(seconds: Double) {
         nudgePlayhead(seconds)
         command { skipBy(seconds) }

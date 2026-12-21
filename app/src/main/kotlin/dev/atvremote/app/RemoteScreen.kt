@@ -51,6 +51,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Send
@@ -85,7 +87,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import dev.atvremote.protocol.mrp.NowPlaying
 import dev.atvremote.protocol.mrp.PlaybackState
@@ -778,25 +779,19 @@ private fun TextEntry(state: UiState, vm: RemoteViewModel) {
 
 /**
  * Now-playing card, modelled on the iOS Control Centre widget: artwork and
- * track on top, a scrubber, transport controls, then volume.
- *
- * Artwork arrives as raw bytes on the MRP channel; it is decoded here rather
- * than in the protocol layer so that module stays free of Android types.
+ * track on top, followed by a scrubber and transport controls.
+ * The view model shares the decoded cover with the notification.
  */
 @Composable
 private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewModel) {
-    val artwork = remember(playing.artwork?.size) {
-        playing.artwork?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-        }
-    }
+    val artwork = state.artwork
 
     // The device reports a position now and then, so the card runs the clock
     // itself in between; the anchor it extrapolates from lives in the state.
     var position by remember { mutableStateOf(state.positionNow()) }
-    LaunchedEffect(state.playhead, state.playheadAt, state.playheadAdvancing) {
+    LaunchedEffect(state.playhead, state.playheadAt, state.playheadRate, playing.duration) {
         position = state.positionNow()
-        while (state.playheadAdvancing) {
+        while (state.playheadRate > 0) {
             delay(500)
             position = state.positionNow()
         }
@@ -901,12 +896,20 @@ private fun NowPlayingCard(state: UiState, playing: NowPlaying, vm: RemoteViewMo
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                TransportButton(
+                    Icons.Default.SkipPrevious, stringResource(R.string.previous_track),
+                    30.dp, enabled = state.canPrevious, onClick = vm::skipToPrevious,
+                )
                 TransportButton(Icons.Default.Replay10, stringResource(R.string.skip_back), 30.dp) {
                     vm.skip(-SKIP_SECONDS)
                 }
                 TransportButton(Icons.Default.Forward10, stringResource(R.string.skip_forward), 30.dp) {
                     vm.skip(SKIP_SECONDS)
                 }
+                TransportButton(
+                    Icons.Default.SkipNext, stringResource(R.string.next_track),
+                    30.dp, enabled = state.canNext, onClick = vm::skipToNext,
+                )
             }
         }
     }
@@ -1000,15 +1003,16 @@ private fun TransportButton(
     icon: ImageVector,
     description: String,
     size: Dp,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Icon(
         icon,
         contentDescription = description,
-        tint = MaterialTheme.colorScheme.onSurface,
+        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
         modifier = Modifier
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(10.dp)
             .size(size),
     )
